@@ -12,6 +12,14 @@ enum PrintSheetMode: String, Identifiable {
     var id: String { rawValue }
 }
 
+/// The open Export sheet's progress (user request, November 27, 2026): the tapped way out shows a
+/// spinner while the file is built, and Save to Folder says where the file went.
+enum PrintExportState: Equatable {
+    case working(toFolder: Bool)
+    case saved(fileName: String, folder: String, at: Date)
+    case failed(toFolder: Bool, message: String)
+}
+
 /// Which solids go to the printer.
 enum PrintParts: String, CaseIterable {
     case visible, selected
@@ -114,44 +122,62 @@ extension ModelingSession {
         }
     }
 
-    /// Writes the 3MF (print-ready) or STL off the main thread, then shares it or saves it into the chosen folder.
+    /// Writes the 3MF (print-ready) or STL off the main thread, then shares it or saves it into the
+    /// chosen folder. The Export sheet stays open meanwhile, its tapped row showing the progress.
     func sendToPrinter(_ choice: PrintParts, toFolder: Bool, format: ModelExport.Format = .threeMF) {
         let parts = printParts(choice)
         guard !parts.isEmpty, !isProjectBusy else { return }
         let folder = toFolder ? PrintFolder.url : nil
         if toFolder && folder == nil { return }
         cancelTransient()
-        printSheet = nil
         isProjectBusy = true
+        printExportState = .working(toFolder: toFolder)
         status = toFolder ? "Saving to the folder…" : "Exporting \(format.title)…"
-        let layout = printLayout, name = projectName, thumbnail = thumbnailProvider?()
-        if let previous = exportItem?.url.deletingLastPathComponent() { try? FileManager.default.removeItem(at: previous) }
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let result = Result { () throws -> URL in
-                let data = try ModelExport.file(parts, format: format, title: name, layout: layout, thumbnail: thumbnail)
-                let fileName = ModelExport.fileName(name, format: format)
-                if let folder { return try PrintFolder.save(data, named: fileName, in: folder) }
-                return try ExportFiles.temporary(data, named: fileName)
-            }
-            await self?.finishPrintExport(result, toFolder: folder != nil, format: format)
+        let layout = printLayout, name = projectName
+        for item in [exportItem, printShareItem].compactMap({ $0 }) {
+            try? FileManager.default.removeItem(at: item.url.deletingLastPathComponent())
+        }
+        Task { [weak self] in
+            // Let the spinner reach the screen before the canvas picture, which is drawn on the main
+            // thread and holds it for a moment. Nothing in the row animates, so that moment cannot
+            // freeze it halfway (the old title over the new one); the spinner turns on its own.
+            try? await Task.sleep(for: .milliseconds(80))
+            let thumbnail = self?.thumbnailProvider?()
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { () throws -> URL in
+                    let data = try ModelExport.file(parts, format: format, title: name, layout: layout, thumbnail: thumbnail)
+                    let fileName = ModelExport.fileName(name, format: format)
+                    if let folder { return try PrintFolder.save(data, named: fileName, in: folder) }
+                    return try ExportFiles.temporary(data, named: fileName)
+                }
+            }.value
+            self?.finishPrintExport(result, toFolder: folder != nil, format: format)
         }
     }
 
     private func finishPrintExport(_ result: Result<URL, any Error>, toFolder: Bool, format: ModelExport.Format) {
         isProjectBusy = false
+        // Closed while working: the canvas shares the file and shows any error instead.
+        let sheetOpen = printSheet != nil
         switch result {
         case .success(let url):
             donateExport(format, toFolder: toFolder)
             if toFolder {
-                status = "Saved \(url.lastPathComponent) to \(url.deletingLastPathComponent().lastPathComponent)"
+                let folderName = url.deletingLastPathComponent().lastPathComponent
+                status = "Saved \(url.lastPathComponent) to \(folderName)"
+                if sheetOpen { printExportState = .saved(fileName: url.lastPathComponent, folder: folderName, at: Date()) }
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
+                AccessibilityNotification.Announcement("Saved \(url.lastPathComponent) to \(folderName)").post()
             } else {
-                exportItem = ExportItem(url: url)
+                printExportState = nil
+                if sheetOpen { printShareItem = ExportItem(url: url) } else { exportItem = ExportItem(url: url) }
                 status = "Exported \(format.title)"
             }
         case .failure(let error):
             status = "Not exported"
-            saveError = (toFolder ? "Could not save to the folder. " : "Export failed. ") + error.localizedDescription
+            let message = (toFolder ? "Could not save to the folder. " : "Export failed. ") + error.localizedDescription
+            if sheetOpen { printExportState = .failed(toFolder: toFolder, message: message) } else { saveError = message }
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
     }
 }
@@ -199,6 +225,18 @@ struct PrintSheet: View {
         .sheet(isPresented: $choosingFolder, onDismiss: folderPickerClosed) {
             FolderPicker { url in pickedFolder = url }.ignoresSafeArea()
         }
+        // The file is shared from here, over this sheet. Shared (saved, sent, opened in an app), the
+        // export is done and both close; cancelled, Export stays open to try again.
+        .sheet(item: $session.printShareItem) { item in
+            ShareSheet(url: item.url) { completed in
+                if completed { session.printSheet = nil }
+            }
+            .ignoresSafeArea()
+        }
+        // A save's confirmation stands for that file: changing what goes out clears it.
+        .onChange(of: parts) { clearSaved() }
+        .onChange(of: formatName) { clearSaved() }
+        .onChange(of: session.printLayout) { clearSaved() }
         // Export from a selection (or with a group selected) starts with just its solids.
         .onAppear {
             if mode == .selection || session.selectedGroup != nil, !session.printParts(.selected).isEmpty { parts = .selected }
@@ -216,8 +254,9 @@ struct PrintSheet: View {
             ZStack {
                 Text("Export").font(.headline).foregroundStyle(ink).accessibilityAddTraits(.isHeader)
                 HStack {
-                    Button("Cancel") { session.printSheet = nil }
+                    Button(isSaved ? "Done" : "Cancel") { session.printSheet = nil }
                         .buttonStyle(.glass).controlSize(.large)
+                        .accessibilityIdentifier("export.close")
                     Spacer()
                 }
             }
@@ -254,48 +293,117 @@ struct PrintSheet: View {
                 }
             }
             VStack(spacing: 0) {
-                actionRow("Export \(format.title)…", detail: "Save to Files, AirDrop, or open it in a slicer app.", icon: .export, id: "print.share") {
+                let state = session.printExportState
+                actionRow(state == .working(toFolder: false) ? "Preparing \(format.title)…" : "Export \(format.title)…",
+                          detail: rowDetail(toFolder: false) ?? "Save to Files, AirDrop, or open it in a slicer app.",
+                          icon: .export, mark: rowMark(toFolder: false), id: "print.share") {
                     session.sendToPrinter(parts, toFolder: false, format: format)
                 }
                 Divider().padding(.leading, 54)
-                actionRow(folder.map { "Save to “\($0)”" } ?? "Save to Folder…",
-                          detail: folder == nil ? "Pick a folder once, such as one your slicer opens in iCloud Drive. Later saves go straight there." :
-                            "Replaces the copy there, so your slicer opens the newest.",
-                          icon: .send, id: "print.saveToFolder") {
+                actionRow(state == .working(toFolder: true) ? "Saving to “\(folder ?? "Folder")”…" : folder.map { "Save to “\($0)”" } ?? "Save to Folder…",
+                          detail: rowDetail(toFolder: true) ?? (folder == nil ? "Pick a folder once, such as one your slicer opens in iCloud Drive. Later saves go straight there." :
+                            "Replaces the copy there, so your slicer opens the newest."),
+                          icon: .send, mark: rowMark(toFolder: true), id: "print.saveToFolder") {
+                    if session.isProjectBusy { return }
                     if folder == nil { saveAfterPicking = true; choosingFolder = true }
                     else { session.sendToPrinter(parts, toFolder: true, format: format) }
                 }
             }
             .background(card)
-            .disabled(chosen.isEmpty || session.isProjectBusy)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            // Busy, taps wait (sendToPrinter ignores them), but nothing here is disabled: the row at
+            // work stays bright so its spinner reads, and only the other dims.
+            .disabled(chosen.isEmpty)
             .opacity(chosen.isEmpty ? 0.45 : 1)
         }
         .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 14)
         .frame(maxWidth: .infinity, alignment: .top)
     }
 
+    private var isSaved: Bool {
+        if case .saved = session.printExportState { return true }
+        return false
+    }
+
+    private func clearSaved() {
+        if session.printExportState.map({ if case .working = $0 { return false } else { return true } }) == true {
+            session.printExportState = nil
+        }
+    }
+
     private var card: some View {
         RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(uiColor: .secondarySystemGroupedBackground))
     }
 
+    /// What a way out shows beside its title: its glyph, a spinner while its file is built, a lime
+    /// check once saved, or a coral one when it failed.
+    private enum RowMark { case icon, working, saved, failed }
+
+    private func rowMark(toFolder: Bool) -> RowMark {
+        switch session.printExportState {
+        case .working(let folder) where folder == toFolder: return .working
+        case .saved where toFolder: return .saved
+        case .failed(let folder, _) where folder == toFolder: return .failed
+        default: return .icon
+        }
+    }
+
+    /// The row's line in place of where the file goes: the save just made, or why it failed.
+    private func rowDetail(toFolder: Bool) -> String? {
+        switch session.printExportState {
+        case .saved(let fileName, let folder, let at) where toFolder:
+            return "Saved “\(fileName)” to “\(folder)” at \(at.formatted(date: .omitted, time: .shortened))."
+        case .failed(let folder, let message) where folder == toFolder: return message
+        default: return nil
+        }
+    }
+
     /// A way out, as in the Import sheet: a glyph, what it does, and a line on where the file goes.
-    private func actionRow(_ title: String, detail: String, icon: SSIcon, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func actionRow(_ title: String, detail: String, icon: SSIcon, mark: RowMark, id: String, action: @escaping () -> Void) -> some View {
+        // The row changes at once (spinner, new title): no fade that the canvas picture, taken on the
+        // main thread just after, could freeze halfway with the old title still showing.
+        Button { withTransaction(Transaction(animation: nil)) { action() } } label: {
             HStack(alignment: .top, spacing: 14) {
-                SSIconGlyph(icon: icon, size: 26, color: Color("ss-violet")).padding(.top, 2)
+                Group {
+                    switch mark {
+                    case .icon: SSIconGlyph(icon: icon, size: 26, color: Color("ss-violet"))
+                    case .working: ProgressView().tint(Color("ss-violet"))
+                    case .saved:
+                        SSIconGlyph(icon: .done, size: 18, color: Color("ss-ink"))
+                            .frame(width: 26, height: 26).background(Color("ss-lime"), in: Circle())
+                    case .failed:
+                        SSIconGlyph(icon: .help, size: 18, color: Color("ss-paper"))
+                            .frame(width: 26, height: 26).background(Color("ss-coral"), in: Circle())
+                    }
+                }
+                .frame(width: 26, height: 26).padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.body.weight(.semibold)).foregroundStyle(Color("ss-ink"))
-                    Text(detail).font(.footnote).foregroundStyle(Color("ss-muted"))
+                        .contentTransition(.identity)
+                    Text(detail).font(.footnote).contentTransition(.identity)
+                        .foregroundStyle(mark == .saved ? Color("ss-ink") : mark == .failed ? Color("ss-coral") : Color("ss-muted"))
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("\(id).detail")
                 }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14).padding(.vertical, 14).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ExportRowStyle())
+        .opacity(session.isProjectBusy && mark != .working ? 0.45 : 1)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title).accessibilityHint(detail)
+        .accessibilityValue(mark == .working ? "In progress" : mark == .saved ? "Saved" : "")
         .accessibilityIdentifier(id)
+    }
+
+    /// A pressed row shades, like a list cell, without the plain style's fade back on release.
+    private struct ExportRowStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .background(configuration.isPressed ? Color(uiColor: .systemFill) : .clear)
+                .transaction { $0.animation = nil }
+        }
     }
 
     private func partsSummary(_ count: Int) -> String {

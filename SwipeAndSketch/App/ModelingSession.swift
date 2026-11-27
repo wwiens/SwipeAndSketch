@@ -1270,7 +1270,11 @@ struct DimensionEdit: Identifiable {
     var showHelp = false
     var exportItem: ExportItem?
     /// The Export sheet (3MF or STL, shared or saved to a folder), and how a 3MF's parts sit on the plate.
-    var printSheet: PrintSheetMode?
+    var printSheet: PrintSheetMode? { didSet { if printSheet == nil { printExportState = nil } } }
+    /// What the open Export sheet is doing: building the file, or the last Save to Folder.
+    var printExportState: PrintExportState?
+    /// A file Export built while its sheet stayed open, shared from that sheet.
+    var printShareItem: ExportItem?
     var printLayout = PrintLayout.stored { didSet { printLayout.store() } }
     /// The folder Export's Save to Folder saves into (a slicer on a Mac can open it from iCloud Drive).
     var printFolderName = PrintFolder.name
@@ -3349,6 +3353,13 @@ struct DimensionEdit: Identifiable {
                 setText("HI")
                 setTextStyle(.embedded)
             }
+        }
+        // Save to Folder already set up, in a folder of the app's own (UI tests cannot drive the
+        // Files picker).
+        if ProcessInfo.processInfo.arguments.contains("--ui-testing-print-folder") {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Prints", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            rememberPrintFolder(folder)
         }
         if ProcessInfo.processInfo.arguments.contains("--ui-testing-gridfinity-resize"),
            let plate = try? Gridfinity.plate(columns: 6, rows: 6, magnets: false),

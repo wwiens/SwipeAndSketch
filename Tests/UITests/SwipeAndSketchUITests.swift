@@ -610,6 +610,28 @@ import XCTest
 
     /// The Text bar's Raised | Sunk | Embedded switch and the inlay's color fit beside the text field,
     /// whichever way the iPad is held.
+    func testSaveToFolderConfirmsInTheExportSheet() {
+        continueAfterFailure = false
+        let app = app(arguments: ["--ui-testing-solid", "--ui-testing-print-folder"])
+        XCTAssertTrue(app.staticTexts["project.title"].waitForExistence(timeout: 20))
+        app.buttons["Project menu"].tap()
+        app.buttons["project.export"].tap()
+        let save = app.buttons["print.saveToFolder"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(save.label.contains("“Prints”"), save.label)
+        save.tap()
+        // The sheet stays open and says where the file went; Cancel becomes Done.
+        let saved = NSPredicate(format: "value == %@", "Saved")
+        expectation(for: saved, evaluatedWith: save)
+        waitForExpectations(timeout: 10)
+        XCTAssertTrue(save.waitForExistence(timeout: 2))
+        let close = app.buttons["export.close"]
+        XCTAssertEqual(close.label, "Done")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "Saved to Folder"; shot.lifetime = .keepAlways; add(shot)
+        close.tap()
+        XCTAssertFalse(save.waitForExistence(timeout: 2))
+    }
+
     func testEmbeddedTextBarFitsAndPicksTheInlayColor() {
         continueAfterFailure = false
         let app = app(arguments: ["--ui-testing-solid", "--ui-testing-text-embedded"])

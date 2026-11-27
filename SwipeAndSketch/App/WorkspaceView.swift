@@ -2457,10 +2457,16 @@ struct WorkspaceView: View {
 }
 
 /// The system share sheet for an exported file: AirDrop, Save to Files, and slicer apps.
-private struct ShareSheet: UIViewControllerRepresentable {
+struct ShareSheet: UIViewControllerRepresentable {
     var url: URL
+    /// Called when the sheet closes: true when the file was shared, saved, or opened in an app.
+    var finished: ((Bool) -> Void)? = nil
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        if let finished {
+            controller.completionWithItemsHandler = { _, completed, _, _ in finished(completed) }
+        }
+        return controller
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
