@@ -18,11 +18,16 @@ struct Sketch: Codable, Equatable, Identifiable, Sendable {
     /// The edges of the solid face it was drawn on (October 30, 2026; see `FaceEdge`), so the face
     /// less what is drawn on it is a region too. Omitted for sketches not drawn on a face.
     var faceEdges: [FaceEdge]?
+    /// The words a text sketch was made from (November 27, 2026; Text.swift), so Edit Text can
+    /// redraw its letters. Omitted for other sketches.
+    var text: SketchText?
     var isHidden: Bool { hidden == true }
     var faceEdgesAreValid: Bool { faceEdges.map { (1...4_096).contains($0.count) && $0.allSatisfy(\.isValid) } ?? true }
 
-    init(id: UUID, plane: SketchPlane, hidden: Bool? = nil, name: String? = nil, group: UUID? = nil, dimensions: [KeptDimension]? = nil) {
+    init(id: UUID, plane: SketchPlane, hidden: Bool? = nil, name: String? = nil, group: UUID? = nil, dimensions: [KeptDimension]? = nil,
+         text: SketchText? = nil) {
         self.id = id; self.plane = plane; self.hidden = hidden; self.name = name; self.group = group; self.dimensions = dimensions
+        self.text = text
     }
 }
 
@@ -47,7 +52,7 @@ extension Workspace {
     }
 
     var sketchesAreValid: Bool {
-        Set(sketches.map(\.id)).count == sketches.count && sketches.allSatisfy { $0.plane.isValid && ItemNames.isValid($0.name) && $0.dimensionsAreValid && $0.faceEdgesAreValid } &&
+        Set(sketches.map(\.id)).count == sketches.count && sketches.allSatisfy { $0.plane.isValid && ItemNames.isValid($0.name) && $0.dimensionsAreValid && $0.faceEdgesAreValid && ($0.text?.isValid ?? true) } &&
             shapes.allSatisfy { shape in sketches.contains { $0.id == shape.sketch && $0.plane == shape.plane } }
     }
 

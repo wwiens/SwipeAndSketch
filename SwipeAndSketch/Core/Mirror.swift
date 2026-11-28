@@ -266,7 +266,7 @@ enum Mirroring {
                 let sketchID = UUID()
                 let ids = Dictionary(uniqueKeysWithValues: images.map { ($0.id, UUID()) })
                 let copies = images.map { var shape = $0; shape.id = ids[$0.id]!; shape.sketch = sketchID; return shape }
-                var sketch = Sketch(id: sketchID, plane: mirroredPlane, group: result.sketches[index].group, dimensions: result.sketches[index].dimensions(copiedWith: ids))
+                var sketch = Sketch(id: sketchID, plane: mirroredPlane, group: result.sketches[index].group, dimensions: result.sketches[index].dimensions(copiedWith: ids), text: result.sketches[index].text)
                 sketch.mirrorDimensions(onto: copies)
                 result.sketches.insert(sketch, at: index + 1)
                 result.shapes += copies

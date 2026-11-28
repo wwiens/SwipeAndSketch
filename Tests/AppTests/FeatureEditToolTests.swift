@@ -89,16 +89,11 @@ import simd
         XCTAssertNil(session.sketchMode)
     }
 
+    /// Text that is a step of its solid (made before text sketches, or by the assistant).
     func testEditTextChangesTheWords() async throws {
-        let (session, controller) = boxScene()
-        let top = try onTopFace(session, controller, .text)
-        session.placeText(at: top.coordinates(of: [0, 0, 20]))
-        session.setText("H")
-        XCTAssertTrue(session.applyDimension(8, target: .textHeight))
-        XCTAssertTrue(session.applyDimension(1, target: .textDepth))
-        await session.textPreviewSettled()
-        session.confirmText()
-        session.exitSketch()
+        var bench = AssistantWorkbench(workspace: Workspace(bodies: [try boxBody()]))
+        try bench.text(body: "Body 01", face: "top", text: "H", height: 8, depth: 1)
+        let (session, controller) = try await openedScene(bench.workspace)
         let body = session.workspace.bodies[0]
 
         // The top of the H's crossbar.

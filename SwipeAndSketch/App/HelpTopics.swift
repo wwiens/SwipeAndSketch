@@ -564,16 +564,21 @@ enum HelpTopic: String, CaseIterable, Identifiable {
                        "To change a peg later, tap it (or its socket, or select a separate peg) and choose Edit Peg. Its sockets follow its new size and place."])
         case .text:
             HelpOverview(
-                summary: "Add raised, sunk, or embedded lettering to a flat face: labels, names, version numbers.",
+                summary: "Add lettering as a sketch: labels, names, version numbers. Move it like any sketch, then extrude it to raise the letters or sink them into the face.",
                 steps: ["Select a flat face and choose Features ▾ ▸ Text above the dock, or Features ▸ Text while sketching on a face.",
-                        "Tap where the text goes; it snaps to the purple dots. Type it in the field below and pick a font.",
-                        "Choose Raised, Sunk, or Embedded, tap the height or depth to change them, and tap Done."],
-                tips: ["Letters 5 mm tall and 0.6 to 1 mm deep print cleanly on most printers.",
-                       "Sunk text on a face that prints facing up comes out crisper than raised text on a side.",
-                       "Embedded sinks the letters and fills them flush with an inlay, a solid of its own in the color you pick beside it, for a second filament. A 3MF export keeps the inlay in its letters, the solid and its inlay one object of two parts, so your slicer can give each its own filament.",
+                        "Tap where the text goes, or drag it there with the Pencil; it snaps to the purple dots and lines up with them along dashed guides. Type it in the field below and pick a font.",
+                        "To place it exactly, tap a distance between the letters and the face's edge and type it: 3 mm in from the left, 4 mm up from the bottom. Tap the height to size it.",
+                        "Tap Done. The text becomes one sketch, selected, with the Move/Rotate widget on it: drag an arrow to move it or an arc to turn it, or use Align, Mirror, or Pattern under Transform.",
+                        "Tap Extrude and drag the arrow: out raises the letters onto the face, in sinks them into it. Only the letters are extruded, not the insides of an O or an A."],
+                tips: ["Edit Text above the dock changes the words, font, or size of a selected text sketch, wherever it has been moved. Copies made with Duplicate, Create Copy, or Pattern can each be given their own words.",
+                       "The letters are ordinary lines and arcs. Trim or drag one and the sketch becomes plain geometry: it still extrudes, but Edit Text is no longer offered.",
+                       "Placement ▾ sets the anchor, the white dot: the point of the text that snaps, stays put while you change the words or size, and decides which edges the distances are measured to. Left keeps the start of the line in place and measures from the left edge; Top measures from the top edge. Center measures to whichever edges are nearer.",
+                       "The distances measure from the letters themselves (the dashed box), so 2 mm from the edge leaves 2 mm of face beside them.",
+                       "Placement ▾ also turns the text: Rotate 90°, Parallel to an Edge (then tap a straight edge of the face), or Level. Tap the angle to type any turn; the text turns about its middle.",
+                       "Letters 5 mm tall and 0.6 to 1 mm deep print cleanly on most printers. Sunk text on a face that prints facing up comes out crisper than raised text on a side.",
+                       "For letters in a second color, sink them, then select the text sketch again and extrude it as a New Body the same depth: the letters as solids of their own (one per letter), filling them flush, to print in another filament.",
                        "The font menu lists the fonts you've used lately and a few that print well. All Fonts… at its top shows every font on your iPad, by family, each in your text; search for one by name. Bold, plain letters print most cleanly.",
-                       "The letters are saved with the project, so they rebuild the same on any iPad. Only changing the text needs its font on the iPad doing it.",
-                       "To change text later, tap a letter and choose Edit Text."])
+                       "Text made before text sketches is part of its solid: tap a letter and choose Edit Text to change it, raised, sunk, or embedded as before."])
         case .screwLid:
             HelpOverview(
                 summary: "Make a container and its lid screw together in one step: the neck gets a raised thread, and a lid comes with it, already screwed on.",

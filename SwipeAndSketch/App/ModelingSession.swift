@@ -217,8 +217,9 @@ enum DimensionTarget: Hashable {
     case pegEmbed
     /// Thread: its nominal diameter and pitch, and how much of the face it runs along.
     case threadDiameter, threadPitch, threadLength
-    /// Text: its capitals' height, and how far it is raised or sunk.
-    case textHeight, textDepth
+    /// Text: its capitals' height, and how far it is raised or sunk; the clear distance from its
+    /// letters to the face's edge beside them (0 along the line, 1 up it); and its turn.
+    case textHeight, textDepth, textGap(Int), textAngle
     /// Scale: the percentage along one gizmo axis (0 x, 1 y, 2 normal), or of the whole (3).
     case scalePercent(Int)
     /// A selected round face's diameter, or a flat face's distance to the parallel face behind it.
@@ -244,7 +245,7 @@ enum DimensionTarget: Hashable {
         case .scalePercent: "%"
         case .extrusionTaper: "°"
         case .polygonSides: ""
-        case .transformAngle, .alignAngle, .revolveAngle, .bodyAngle, .patternAngle, .constructionAngle, .draftAngle: "°"
+        case .transformAngle, .alignAngle, .revolveAngle, .bodyAngle, .patternAngle, .constructionAngle, .draftAngle, .textAngle: "°"
         case .patternCount: ""
         case .relation(_, let angle), .kept(_, let angle): angle ? "°" : "mm"
         default: "mm"
@@ -274,6 +275,8 @@ enum DimensionTarget: Hashable {
         case .threadLength: "Length"
         case .textHeight: "Height"
         case .textDepth: "Depth"
+        case .textGap: "From Edge"
+        case .textAngle: "Angle"
         case .scalePercent(let axis): axis == 3 ? "Scale" : "Scale " + ["X", "Y", "Z"][axis]
         case .faceDiameter: "Diameter"
         case .faceDistance: "Distance"
@@ -312,6 +315,8 @@ enum DimensionTarget: Hashable {
         case .threadLength: "thread.length"
         case .textHeight: "text.height"
         case .textDepth: "text.depth"
+        case .textGap(let axis): "text.gap.\(axis)"
+        case .textAngle: "text.angle"
         case .scalePercent(let axis): "scale.\(axis)"
         case .faceDiameter: "face.diameter"
         case .faceDistance: "face.distance"
@@ -343,14 +348,14 @@ enum DimensionTarget: Hashable {
     /// Values that may be exactly 0: offsets, turns, and dimensions between sketch items (0 lines them up).
     var allowsZero: Bool {
         switch self {
-        case .planeOffset, .alignOffset, .alignAngle, .relation, .kept, .pegEmbed, .extrusionTaper, .sectionOffset, .constructionAngle: true
+        case .planeOffset, .alignOffset, .alignAngle, .relation, .kept, .pegEmbed, .extrusionTaper, .sectionOffset, .constructionAngle, .textGap, .textAngle: true
         default: false
         }
     }
     var allowsNegative: Bool {
         switch self {
         case .bodyDepth, .extrusion, .transformDistance, .transformAngle, .planeOffset, .alignOffset, .alignAngle, .revolveAngle, .bodyAngle,
-             .patternDistance, .patternAngle, .extrusionTaper, .sectionOffset, .offsetDistance, .constructionAngle, .draftAngle: true
+             .patternDistance, .patternAngle, .extrusionTaper, .sectionOffset, .offsetDistance, .constructionAngle, .draftAngle, .textAngle: true
         default: false
         }
     }
@@ -359,7 +364,7 @@ enum DimensionTarget: Hashable {
         switch self {
         case .extrusion, .finishSize, .shellThickness, .holeDiameter, .holeDepth, .pegDiameter, .pegHeight, .pegEmbed, .transformDistance, .transformAngle,
              .planeOffset, .alignOffset, .alignAngle, .revolveAngle, .cornerRadius, .patternDistance, .patternAngle, .threadDiameter, .threadPitch, .threadLength, .textHeight, .textDepth,
-             .scalePercent, .sectionOffset, .polygonSides, .polygonRadius, .offsetDistance, .primitiveSize, .constructionAngle, .draftAngle, .ribThickness: true
+             .textGap, .textAngle, .scalePercent, .sectionOffset, .polygonSides, .polygonRadius, .offsetDistance, .primitiveSize, .constructionAngle, .draftAngle, .ribThickness: true
         case .shape, .bodyDepth, .bodyAngle, .relation, .kept, .patternCount, .clearance, .fitClearance, .faceDiameter, .faceDistance, .selectedFinish, .extrusionTaper: false
         }
     }
@@ -723,10 +728,12 @@ struct ThreadSizeChoice: Equatable {
     var fitsAsIs: Bool { fit == .full || fit == .partial }
 }
 
-/// Text being placed on a face in sketch mode. The outlines come from the font at once; the solid
-/// preview is built in the background.
+/// Text being placed in sketch mode. The outlines come from the font at once; the preview (the
+/// text sketch's fitted letters, or for text made before November 27, 2026 the solid) is built in
+/// the background.
 struct TextDraft: Equatable {
-    var bodyID: UUID
+    /// The solid whose face it is on: for text sketches, the face it was started on, if any.
+    var bodyID: UUID?
     var plane: SketchPlane
     var center: Point2
     var text: String
@@ -735,6 +742,11 @@ struct TextDraft: Equatable {
     /// How far the letters stand out (positive) or sink in (negative), in millimeters.
     var depth: Double
     var angle: Double
+    /// Which point of the text `center` is (November 27, 2026).
+    var anchor = TextAnchor.center
+    /// The side of the letters each edge distance (0 along the line, 1 up it) was last typed on,
+    /// so its label stays on that edge rather than jumping to the nearer one.
+    var gapSides: [Int: Int] = [:]
     var spec: TextSpec?
     /// Editing the text at this step of the solid's `cuts` (Edit Text) instead of adding it.
     var replacing: Int?
@@ -743,6 +755,11 @@ struct TextDraft: Equatable {
     var inlayColor: BodyColor = .white
     /// Edit Text on embedded text: the inlay solid it had, rebuilt in place (or removed if no longer embedded).
     var inlay: UUID?
+    /// Text sketches (November 27, 2026): the sketch the letters go into, new or (`editsSketch`)
+    /// one whose letters Edit Text redraws. Nil for text that is a step of a solid (older text).
+    var sketchID: UUID?
+    var editsSketch = false
+    var makesSketch: Bool { sketchID != nil }
 }
 
 /// How text meets its face: standing out, sunk in, or sunk and filled by an inlay of another color.
@@ -1461,7 +1478,7 @@ struct DimensionEdit: Identifiable {
     /// The text build running, which the next waits for: Open CASCADE builds on one solid must not overlap.
     @ObservationIgnored private var textBuild: Task<Void, Never>?
     /// The last text's settings, for the next.
-    @ObservationIgnored private var lastText = (text: "Text", font: TextFonts.defaultFont, height: 6.0, depth: 0.8)
+    @ObservationIgnored private var lastText = (text: "Text", font: TextFonts.defaultFont, height: 6.0, depth: 0.8, anchor: TextAnchor.center)
     /// Whether the last text was embedded, and its inlay's color (nil: picked against the solid's).
     @ObservationIgnored private var lastTextInlay: (embedded: Bool, color: BodyColor?) = (false, nil)
     /// Fonts placed lately from All Fonts (not the suggested ones), newest first, kept between launches.
@@ -1881,7 +1898,12 @@ struct DimensionEdit: Identifiable {
     func profiles(for item: ModelSelection) -> [SketchProfile] {
         switch item {
         // A whole sketch is what is drawn in it, not the face around it.
-        case .sketch(let id): displayWorkspace.sketch(id).map { displayWorkspace.profiles(in: $0).filter { $0.isSolidProfile && !$0.isFaceArea } } ?? []
+        case .sketch(let id):
+            displayWorkspace.sketch(id).map { sketch in
+                let regions = displayWorkspace.profiles(in: sketch).filter { $0.isSolidProfile && !$0.isFaceArea }
+                // A text sketch's letters, not the insides of its o's and A's.
+                return sketch.text == nil ? regions : displayWorkspace.letterRegions(regions, in: id)
+            } ?? []
         case .shape, .profile: profile(for: item).map { [$0] } ?? []
         // A chain is the regions it closes on its own: those whose outline runs only along it.
         case .chain(let ids):
@@ -3017,12 +3039,18 @@ struct DimensionEdit: Identifiable {
         }
         if let draft = textDraft {
             if let textError { return textError }
+            if isPickingTextEdge { return "Tap a straight edge of the face to turn the text parallel to it, or tap elsewhere to keep its angle." }
             if isBuildingText { return "Building the letters…" }
+            let moving = " Drag the text or tap elsewhere to move it; tap a distance to the edge to set it exactly. Placement sets the anchor and the turn."
+            if draft.makesSketch {
+                return "Text sketch. Type it below, pick a font, or tap the height." + moving +
+                    (draft.editsSketch ? " Done redraws the letters; Cancel leaves them as they were." : " Done makes it a sketch to move and extrude like any other.")
+            }
             if draft.embedded {
-                return "Embedded text: sunk, and filled by an inlay solid in the color beside it. Type it below, pick a font, or tap the height or depth. Tap elsewhere on the face to move it, or Done." +
+                return "Embedded text: sunk, and filled by an inlay solid in the color beside it. Type it below, pick a font, or tap the height or depth." + moving + " Then Done." +
                     (draft.replacing != nil ? " Cancel leaves the text and its inlay as they were." : "")
             }
-            return (draft.depth > 0 ? "Raised" : "Sunk") + " text. Type it below, pick a font, or tap the height or depth. Tap elsewhere on the face to move it, or Done." +
+            return (draft.depth > 0 ? "Raised" : "Sunk") + " text. Type it below, pick a font, or tap the height or depth." + moving + " Then Done." +
                 (draft.replacing != nil ? " Cancel leaves the text as it was." : "")
         }
         if let draft = screwLidDraft {
@@ -3113,6 +3141,9 @@ struct DimensionEdit: Identifiable {
                 return "\(pickedSummary) picked. Tap more edges of this solid to add them, or a picked one to take it out. Fillet or Chamfer takes them all."
             }
             return "\(pickedSummary) picked. Tap more regions or sketches on this plane to add them, or a picked one to take it out. Extrude or Revolve takes them all; tap empty space to start over."
+        }
+        if let sketch = selectedSketch, sketch.text != nil, canEditTextSketch(sketch.id) {
+            return "Text sketch. Drag an arrow to move it or an arc to turn it (Create Copy keeps the original). Extrude raises or sinks the letters; Edit Text changes the words."
         }
         if selectedSketch != nil {
             return "Drag an arrow to move the sketch or an arc to turn it. Turn on Create Copy to keep the original. Tap a line to keep drawing in it, or another sketch or region on its plane to pick it too."
@@ -3343,15 +3374,14 @@ struct DimensionEdit: Identifiable {
             history = WorkspaceHistory(workspace: Workspace(shapes: [rectangle], bodies: [SolidBody(profile: profile, depth: 12)]))
             selection = nil
             cameraAction = .home
-            // Embedded text being placed on the top face, for the Text bar (UI tests' touches are
-            // fingers, which never pick a face).
-            if ProcessInfo.processInfo.arguments.contains("--ui-testing-text-embedded"), let body = workspace.bodies.first,
-               let face = faceSelection(bodyID: body.id, near: [0, 0, 12]) {
-                selection = .face(face)
-                chooseTool(.text)
-                if let plane = sketchMode?.plane { placeText(at: plane.coordinates(of: [0, 0, 12])) }
-                setText("HI")
-                setTextStyle(.embedded)
+            // Embedded text on the top face (as text was made before text sketches), open in Edit
+            // Text, for the Text bar (UI tests' touches are fingers, which never pick a face).
+            if ProcessInfo.processInfo.arguments.contains("--ui-testing-text-embedded"), let body = workspace.bodies.first {
+                var bench = AssistantWorkbench(workspace: workspace)
+                if (try? bench.text(body: bench.bodyName(body.id), face: "top", text: "HI", height: 8, depth: -1, inlay: "black")) != nil {
+                    history = WorkspaceHistory(workspace: bench.workspace)
+                    editText(bodyID: body.id, cut: bench.workspace.bodies[0].cuts.count - 1)
+                }
             }
         }
         // Save to Folder already set up, in a folder of the app's own (UI tests cannot drive the
@@ -7126,16 +7156,20 @@ struct DimensionEdit: Identifiable {
 
     // MARK: Text
 
-    /// Places (or moves) text centered at `center` on the face being sketched.
+    /// Places text with its anchor at `center` on the face being sketched, as a new text sketch
+    /// (November 27, 2026), or moves the text being placed or edited.
     func placeText(at center: Point2) {
         guard textDraft != nil || requireNewEditingAccess() else { return }
-        guard tool == .text, let face = sketchMode?.face, let plane = face.plane, !isEditingBlocked else { return }
+        guard tool == .text, !isEditingBlocked else { return }
+        if var draft = textDraft {
+            draft.center = center
+            updateText(draft)
+            return
+        }
+        guard let face = sketchMode?.face, let plane = face.plane else { return }
         dimensionEdit = nil
-        var draft = textDraft ?? TextDraft(bodyID: face.bodyID, plane: plane, center: center, text: lastText.text, font: lastText.font,
-                                           height: lastText.height, depth: lastText.depth, angle: 0, embedded: lastTextInlay.embedded && lastText.depth < 0,
-                                           inlayColor: lastTextInlay.color ?? inlayColor(against: face.bodyID))
-        draft.center = center
-        updateText(draft)
+        updateText(TextDraft(bodyID: face.bodyID, plane: plane, center: center, text: lastText.text, font: lastText.font,
+                             height: lastText.height, depth: lastText.depth, angle: 0, anchor: lastText.anchor, sketchID: UUID()))
     }
 
     func setText(_ text: String) {
@@ -7174,25 +7208,113 @@ struct DimensionEdit: Identifiable {
         return [.black, .blue, .purple, .red, .green].contains(color) ? .white : .black
     }
 
-    /// Turns the text a quarter turn.
+    /// Turns the text a quarter turn, about the middle of its letters.
     func rotateText() {
-        guard var draft = textDraft else { return }
-        draft.angle = (draft.angle + 90).truncatingRemainder(dividingBy: 360)
+        guard let draft = textDraft else { return }
+        setTextAngle(draft.angle + 90)
+    }
+
+    /// Turns the text to `degrees` about the middle of its letters, so it stays where it is.
+    func setTextAngle(_ degrees: Double) {
+        guard var draft = textDraft, degrees.isFinite else { return }
+        let angle = TextSpec.normalized(degrees)
+        guard angle != draft.angle else { return }
+        if let spec = draft.spec { draft.center = spec.centerTurned(to: angle) }
+        draft.angle = angle
+        isPickingTextEdge = false
         updateText(draft)
     }
 
-    /// One undo step, once the preview is built; the Text tool stays ready on this face.
+    /// Which point of the text is its anchor. The text stays where it is; what changes is the point
+    /// that stays put as it is edited, that snaps, and the edges its distances are measured to.
+    func setTextAnchor(_ anchor: TextAnchor) {
+        guard var draft = textDraft, draft.anchor != anchor else { return }
+        if let point = draft.spec?.anchorPoint(anchor) { draft.center = point }
+        draft.anchor = anchor
+        draft.gapSides = [:]
+        updateText(draft)
+    }
+
+    /// Moves the text's anchor to `center`. `building: false` (while the Pencil drags) only lays
+    /// out the letters; the solid preview is built once the Pencil lifts.
+    func moveText(to center: Point2, building: Bool = true) {
+        guard var draft = textDraft, center.isValid else { return }
+        guard center != draft.center || (building && textPreview == nil && !isBuildingText) else { return }
+        draft.center = center
+        updateText(draft, building: building)
+    }
+
+    /// Parallel to an Edge: the next tap on a straight edge of the face turns the text along it.
+    private(set) var isPickingTextEdge = false
+
+    func beginTextEdgePick() {
+        guard textDraft != nil, !textEdgeLines.isEmpty else {
+            status = "This face has no straight edges to turn the text along"
+            return
+        }
+        dimensionEdit = nil
+        isPickingTextEdge = true
+    }
+
+    func cancelTextEdgePick() { isPickingTextEdge = false }
+
+    /// Turns the text parallel to the face edge from `a` to `b` (whichever way reads nearer its turn now).
+    func turnTextParallel(to a: Point2, _ b: Point2) {
+        isPickingTextEdge = false
+        guard let spec = textDraft?.spec, let angle = spec.angleParallel(to: a, b) else { return }
+        setTextAngle(angle)
+    }
+
+    /// Straight solid edges on the text's plane that its distances are measured to: the sketch
+    /// guide lines, less the outlines of letters already on the plane (this text's own, when
+    /// editing it, and other labels' and inlays'), which are not edges of the part.
+    var textEdgeLines: [(Point2, Point2)] {
+        guard let draft = textDraft else { return [] }
+        let lines = sketchGuideLines
+        var boxes: [[Point2]] = []
+        for body in visibleWorkspace.bodies {
+            for cut in body.cuts {
+                guard let spec = cut.text, Self.isSamePlane(cut.profile.plane, draft.plane), let box = spec.box else { continue }
+                let margin = 0.05
+                boxes.append([spec.point(along: box.along.lowerBound - margin, up: box.up.lowerBound - margin),
+                              spec.point(along: box.along.upperBound + margin, up: box.up.lowerBound - margin),
+                              spec.point(along: box.along.upperBound + margin, up: box.up.upperBound + margin),
+                              spec.point(along: box.along.lowerBound - margin, up: box.up.upperBound + margin)])
+            }
+        }
+        guard !boxes.isEmpty else { return lines }
+        return lines.filter { a, b in !boxes.contains { Geometry.contains(a, in: $0) && Geometry.contains(b, in: $0) } }
+    }
+
+    /// The text's distances to the face's edges, as its labels show them.
+    var textEdgeGaps: [TextEdgeGap] {
+        guard let draft = textDraft, let spec = draft.spec else { return [] }
+        return spec.edgeGaps(to: textEdgeLines, prefer: draft.gapSides)
+    }
+
+    /// One undo step, once the preview is built. A text sketch is then selected whole, ready to
+    /// move or extrude; older text leaves the Text tool ready on its face.
     func confirmText() {
         guard let draft = textDraft, let preview = textPreview, !isBuildingText, !isEditingBlocked else { return }
         commit(preview)
-        lastText = (draft.text, draft.font, draft.height, draft.depth)
+        if let sketchID = draft.sketchID {
+            lastText = (draft.text, draft.font, draft.height, lastText.depth, draft.anchor)
+            if !TextFonts.choices.contains(where: { $0.name == draft.font }) {
+                recentTextFonts = Array(([draft.font] + recentTextFonts.filter { $0 != draft.font }).prefix(5))
+            }
+            clearTextDraft()
+            finishTextSketch(sketchID, status: draft.editsSketch ? "Text changed" : "Text sketch made. Extrude it to raise or sink the letters.")
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return
+        }
+        lastText = (draft.text, draft.font, draft.height, draft.depth, draft.anchor)
         if !TextFonts.choices.contains(where: { $0.name == draft.font }) {
             recentTextFonts = Array(([draft.font] + recentTextFonts.filter { $0 != draft.font }).prefix(5))
         }
         if draft.depth < 0 { lastTextInlay = (draft.embedded, draft.embedded ? draft.inlayColor : lastTextInlay.color) }
         clearTextDraft()
-        if draft.replacing != nil {
-            finishFeatureEdit(draft.bodyID, status: "Text changed")
+        if draft.replacing != nil, let bodyID = draft.bodyID {
+            finishFeatureEdit(bodyID, status: "Text changed")
         } else {
             revalidateSketchMode()
             status = draft.style == .raised ? "Text raised" : draft.style == .embedded ? "Text embedded, with its inlay as a solid of its own" : "Text sunk"
@@ -7202,28 +7324,102 @@ struct DimensionEdit: Identifiable {
 
     func cancelText() {
         let editing = textDraft?.replacing != nil ? textDraft?.bodyID : nil
+        let sketch = textDraft?.editsSketch == true ? textDraft?.sketchID : nil
         clearTextDraft()
         dimensionEdit = nil
         if let editing { finishFeatureEdit(editing, status: nil) }
+        if let sketch { finishTextSketch(sketch, status: nil) }
+    }
+
+    /// Out of the Text tool and sketch mode, with the text sketch selected whole: the Move/Rotate
+    /// widget on it, and Extrude, Edit Text, and Transform above the dock.
+    private func finishTextSketch(_ id: UUID, status text: String?) {
+        endSketchMode()
+        tool = .select
+        selection = workspace.sketch(id) != nil ? .sketch(id) : nil
+        if let text { status = text }
+    }
+
+    /// Text sketches, whose letters are left out of snapping and the plane's snap dots.
+    var textSketchIDs: Set<UUID> { Set(workspace.sketches.lazy.filter { $0.text != nil }.map(\.id)) }
+
+    /// Whether Edit Text can redraw this sketch's letters: it is a text sketch, and they are still
+    /// as they were made.
+    func canEditTextSketch(_ id: UUID) -> Bool {
+        guard !isEditingBlocked, workspace.sketch(id)?.text != nil else { return false }
+        return selectionFact("textSketch.\(id)") { self.workspace.textShapes(of: id) != nil }
+    }
+
+    /// Edit Text on a text sketch: its words, font, size, and place, wherever the sketch is now.
+    func editTextSketch(_ id: UUID) {
+        guard requireNewEditingAccess() else { return }
+        guard !isEditingBlocked, let sketch = workspace.sketch(id), let text = sketch.text, workspace.textShapes(of: id) != nil else {
+            status = "These letters were changed by hand, so they are plain lines and arcs now"
+            return
+        }
+        cancelTransient()
+        plane = sketch.plane
+        sketchMode = SketchMode(plane: sketch.plane)
+        selection = nil
+        tool = .text
+        requestCamera(.alignAt(sketch.plane, sketch.plane.point(text.center)))
+        updateText(TextDraft(bodyID: nil, plane: sketch.plane, center: text.center, text: text.text, font: text.font, height: text.height,
+                             depth: lastText.depth, angle: text.angle, anchor: text.anchor ?? .center, sketchID: id, editsSketch: true))
     }
 
     private func clearTextDraft() {
         textGeneration += 1
+        isPickingTextEdge = false
         if textDraft != nil { textDraft = nil }
         if textPreview != nil { textPreview = nil }
         if isBuildingText { isBuildingText = false }
         textError = nil
     }
 
-    /// Lays out the letters now (fast) and builds the solid preview in the background.
-    private func updateText(_ draft: TextDraft) {
+    /// Lays out the letters now (fast) and builds the solid preview in the background (unless
+    /// `building` is false: a drag builds it once the Pencil lifts).
+    private func updateText(_ draft: TextDraft, building: Bool = true) {
         var draft = draft
-        draft.spec = TextSpec.make(draft.text, font: draft.font, height: draft.height, center: draft.center, angle: draft.angle)
+        draft.spec = TextSpec.make(draft.text, font: draft.font, height: draft.height, center: draft.center, angle: draft.angle, anchor: draft.anchor)
         textDraft = draft
         textPreview = nil
         textError = nil
         textGeneration += 1
         let generation = textGeneration
+        guard building else {
+            isBuildingText = false
+            return
+        }
+        if let sketchID = draft.sketchID {
+            // A text sketch: the letters fitted as lines and arcs, off the main thread.
+            guard let spec = draft.spec, spec.isValid else {
+                isBuildingText = false
+                textError = draft.text.trimmingCharacters(in: .whitespaces).isEmpty ? "Type the text to add."
+                    : !TextFonts.isInstalled(draft.font) ? "\(draft.font) isn't on this iPad. Choose another font."
+                    : "This font cannot draw that text."
+                return
+            }
+            let base = workspace, record = SketchText(spec), plane = draft.plane
+            let name = draft.editsSketch ? nil : draft.text
+            let group = draft.bodyID.flatMap { id in base.bodies.first { $0.id == id }?.group }
+            isBuildingText = true
+            let previousBuild = textBuild
+            textBuild = Task { [weak self] in
+                await previousBuild?.value
+                guard generation == self?.textGeneration else { return }
+                let next = await Task.detached(priority: .userInitiated) {
+                    base.placingTextSketch(record, plane: plane, sketchID: sketchID, name: name, group: group).flatMap { $0.isValid ? $0 : nil }
+                }.value
+                guard let self, generation == self.textGeneration else { return }
+                self.isBuildingText = false
+                guard let next else {
+                    self.textError = "This text has too much detail for one sketch. Make it shorter."
+                    return
+                }
+                self.textPreview = next
+            }
+            return
+        }
         guard let spec = draft.spec, spec.isValid, let operation = ExtrusionCut.text(spec, on: draft.plane, depth: draft.depth),
               let index = workspace.bodies.firstIndex(where: { $0.id == draft.bodyID }) else {
             isBuildingText = false
@@ -7870,7 +8066,8 @@ struct DimensionEdit: Identifiable {
         let inlay = workspace.inlays(of: operation).first.flatMap { id in workspace.bodies.first { $0.id == id } }
         guard enterFeatureSketch(bodyID: bodyID, plane: operation.profile.plane, at: spec.center, tool: .text) else { return }
         updateText(TextDraft(bodyID: bodyID, plane: operation.profile.plane, center: spec.center, text: spec.text, font: spec.font,
-                             height: spec.height, depth: operation.depth, angle: spec.angle, replacing: cut, embedded: inlay != nil,
+                             height: spec.height, depth: operation.depth, angle: spec.angle, anchor: spec.anchor ?? .center,
+                             replacing: cut, embedded: inlay != nil,
                              inlayColor: inlay.map { $0.color ?? .gray } ?? inlayColor(against: bodyID), inlay: inlay?.id))
     }
 
@@ -8315,6 +8512,8 @@ struct DimensionEdit: Identifiable {
         case .holeDepth: return holeDraft.map { $0.depth ?? 0 }
         case .textHeight: return textDraft?.height
         case .textDepth: return textDraft.map { abs($0.depth) }
+        case .textGap(let axis): return textEdgeGaps.first { $0.axis == axis }?.distance
+        case .textAngle: return textDraft?.angle
         case .threadDiameter: return threadDraft?.spec.majorDiameter
         case .threadPitch: return threadDraft?.spec.pitch
         case .threadLength: return threadDraft?.threadedLength
@@ -8457,6 +8656,16 @@ struct DimensionEdit: Identifiable {
                 draft.depth = draft.depth > 0 ? value : -value
             }
             updateText(draft)
+        case .textGap(let axis):
+            guard var draft = textDraft, let spec = draft.spec, let gap = textEdgeGaps.first(where: { $0.axis == axis }) else { return false }
+            guard value >= 0, value <= 10_000 else { dimensionError = "Enter a distance of 0 or more."; return false }
+            draft.center = spec.center(for: gap, at: value)
+            draft.gapSides[axis] = gap.side
+            updateText(draft)
+        case .textAngle:
+            guard textDraft != nil else { return false }
+            guard abs(value) <= 360 else { dimensionError = "Enter an angle from -360° to 360°."; return false }
+            setTextAngle(value)
         case .threadDiameter, .threadPitch:
             guard var draft = threadDraft else { return false }
             let previous = draft.spec

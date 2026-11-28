@@ -28,6 +28,25 @@ import simd
         return (session, canvas(session, camera: .reset))
     }
 
+    /// A session on a project file holding `workspace`, for models the tools no longer make (such
+    /// as text that is a step of its solid, from before text sketches).
+    func openedScene(_ workspace: Workspace, camera: ModelingSession.CameraAction = .reset) async throws -> (ModelingSession, CanvasController) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("scene-\(UUID().uuidString).swipesketch")
+        try ProjectCodec.create(Project(workspace: workspace), at: url)
+        let document = ProjectDocument(fileURL: url)
+        let opened = await withCheckedContinuation { continuation in document.open { continuation.resume(returning: $0) } }
+        XCTAssertTrue(opened)
+        let session = ModelingSession(document: document)
+        addTeardownBlock { @MainActor in document.close(completionHandler: nil) }
+        return (session, canvas(session, camera: camera))
+    }
+
+    /// The 60 × 40 × 20 box of `boxScene`, as a solid on its own.
+    func boxBody() throws -> SolidBody {
+        let rectangle = SketchShape(kind: .rectangle, plane: .top, start: .init(x: -30, y: -20), end: .init(x: 30, y: 20))
+        return SolidBody(profile: try XCTUnwrap(Geometry.profiles(in: [rectangle], on: .top).first), depth: 20)
+    }
+
     /// A Pencil tap at a world point.
     func tap(_ controller: CanvasController, _ world: SIMD3<Float>) {
         let point = controller.project(world)

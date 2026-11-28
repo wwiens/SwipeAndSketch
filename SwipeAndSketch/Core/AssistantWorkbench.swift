@@ -1327,11 +1327,13 @@ struct AssistantWorkbench: Sendable {
         return "Added \(count) to \(name) face \(index) at \(places); \(sockets)."
     }
 
-    /// Raised (positive `depth`) or sunk (negative) text on a flat face, centered at `at` (default the
-    /// face center), capitals `height` tall, turned `angle` degrees. `inlay`: embedded, the sunk
-    /// letters filled by an inlay solid of that color, for a second filament.
+    /// Raised (positive `depth`) or sunk (negative) text on a flat face, its `anchor` ("center" by
+    /// default, "top left", "baseline", …) at `at` (default the face center), capitals `height` tall,
+    /// turned `angle` degrees. `inlay`: embedded, the sunk letters filled by an inlay solid of that
+    /// color, for a second filament.
     @discardableResult mutating func text(body bodyName: String, face spec: String, text: String, height: Double, depth: Double,
-                                          at point: SIMD3<Double>? = nil, angle: Double = 0, font: String? = nil, inlay: String? = nil) throws -> String {
+                                          at point: SIMD3<Double>? = nil, angle: Double = 0, anchor anchorWords: String? = nil,
+                                          font: String? = nil, inlay: String? = nil) throws -> String {
         let body = try body(named: bodyName), solid = try buildable(body), index = try face(spec, of: body)
         guard let facePlane = solid.facePlane(index), let plane = SketchPlane.through(facePlane.origin, normal: facePlane.normal),
               let faceCenter = solid.faceCenter(index) else { throw Failure("Text goes on a flat face.") }
@@ -1344,8 +1346,14 @@ struct AssistantWorkbench: Sendable {
             guard depth < 0 else { throw Failure("An inlay fills sunk text; give a negative depth.") }
             return color
         }
+        let anchor = try anchorWords.map { words -> TextAnchor in
+            guard let anchor = TextAnchor(words: words) else {
+                throw Failure("A text anchor is center, left, right, top, or baseline, or two of them such as \"top left\".")
+            }
+            return anchor
+        } ?? .center
         let fontName = font.flatMap { name in TextFonts.available.first { $0.name.lowercased() == name.lowercased() || $0.title.lowercased() == name.lowercased() }?.name } ?? TextFonts.defaultFont
-        guard let textSpec = TextSpec.make(text, font: fontName, height: height, center: plane.coordinates(of: point ?? faceCenter), angle: angle),
+        guard let textSpec = TextSpec.make(text, font: fontName, height: height, center: plane.coordinates(of: point ?? faceCenter), angle: angle, anchor: anchor),
               let operation = ExtrusionCut.text(textSpec, on: plane, depth: depth) else { throw Failure("That text cannot be drawn; use letters, digits, or symbols.") }
         var next = workspace
         guard let bodyIndex = next.bodies.firstIndex(where: { $0.id == body.id }) else { throw Failure("That body no longer exists.") }
@@ -1899,7 +1907,7 @@ struct AssistantWorkbench: Sendable {
             let words = newText ?? old.text, size = height ?? old.height, newDepth = depth ?? cut.depth
             guard TextSpec.heightRange.contains(size) else { throw Failure("Text height must be 0.5–500 mm.") }
             guard newDepth.isFinite, abs(newDepth) >= 0.05, abs(newDepth) <= 100 else { throw Failure("Text depth must be 0.05–100 mm (negative to sink it).") }
-            guard let spec = TextSpec.make(words, font: old.font, height: size, center: old.center, angle: old.angle),
+            guard let spec = TextSpec.make(words, font: old.font, height: size, center: old.center, angle: old.angle, anchor: old.anchor ?? .center),
                   let operation = ExtrusionCut.text(spec, on: cut.profile.plane, depth: newDepth) else { throw Failure("That text cannot be drawn; use letters, digits, or symbols.") }
             next.bodies[bodyIndex] = body.placing(operation, replacing: index)
             var placed = operation

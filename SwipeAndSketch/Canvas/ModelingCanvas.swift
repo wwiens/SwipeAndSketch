@@ -151,6 +151,8 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
     private var lastLengthUnit = LengthUnit.millimeters
     private var draggingFinish = false
     private var draggingShell = false
+    /// Text being dragged: where the Pencil came down and the text's anchor then, on its plane.
+    private var textDrag: (start: Point2, center: Point2, plane: SketchPlane, moved: Bool)?
     /// An Offset Plane drag: starting offset, on-screen axis, and scale captured at Pencil down.
     private var planeGesture: (start: Double, axis: CGVector, pointsPerMillimeter: Double)?
     /// An Align offset drag: the same, along the target's normal or axis.
@@ -529,7 +531,7 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
         // status notifications need neither SceneKit rebuilds nor dimension/preview recomputation.
         // Camera requests were handled above; layout, model, and unit changes still refresh.
         if notesOnlyRefresh && !modelChanged && !othersChanged && lastLengthUnit == session.lengthUnit { return }
-        if !othersChanged, modelChanged, moveDraggedGhost() {
+        if !othersChanged, modelChanged, moveDraggedGhost() || moveDraggedSketches(to: visibleWorkspace) {
             lastWorkspace = visibleWorkspace
             lastFaceTap = nil
             lastSketchTap = nil
@@ -1071,6 +1073,11 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
     private func rebuildContent() {
         let performance = Performance.begin("Rebuild content")
         defer { Performance.end(performance) }
+        // SceneKit draws on a thread of its own: without the lock it could draw a frame between
+        // taking the old nodes away and adding the new ones, and the solids would flash (seen
+        // dragging a text sketch, whose hundreds of shapes made the gap long; November 27, 2026).
+        SCNTransaction.lock()
+        defer { SCNTransaction.unlock() }
         contentZoom = orthographicHeight
         contentVersion += 1
         contentRebuilds += 1
@@ -1588,6 +1595,53 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
         // hidden, and those are worked out against the committed solids, which a moved picture
         // leaves as they were (the guard above). Counting each step threw them away on every
         // sample of an Align offset drag (0.72 s in 20 on the iPad, November 9, 2026).
+        return true
+    }
+
+    /// While the Move/Rotate widget drags whole sketches, only their outlines and region fills move
+    /// when nothing else changed: the solids and every other node stay as built. A text sketch has
+    /// hundreds of shapes, and rebuilding the scene on every step was slow enough to show (November
+    /// 27, 2026). False when the scene must be rebuilt.
+    private func moveDraggedSketches(to after: Workspace) -> Bool {
+        guard session.transformDrag != nil, let before = lastWorkspace,
+              before.sketches.count == after.sketches.count, before.shapes.count == after.shapes.count else { return false }
+        var moved: [UUID: SketchPlane] = [:]
+        for (old, new) in zip(before.sketches, after.sketches) {
+            guard old.id == new.id else { return false }
+            guard old.plane != new.plane else { continue }
+            var carried = old
+            carried.plane = new.plane
+            // A move keeps the sketch's own record; only fixed dimensions may drop.
+            carried.dimensions = new.dimensions
+            guard carried == new else { return false }
+            moved[old.id] = new.plane
+        }
+        guard !moved.isEmpty else { return false }
+        // Nothing but those sketches' planes changed.
+        var expected = before
+        expected.sketches = after.sketches
+        expected.shapes = before.shapes.map { shape in
+            var carried = shape
+            if let plane = shape.sketch.flatMap({ moved[$0] }) { carried.plane = plane }
+            return carried
+        }
+        guard expected == after else { return false }
+        let shapes = after.shapes.filter { $0.sketch.map { moved[$0] != nil } ?? false }
+        // Every moved shape has its outline (none is hidden under a solid it made), and none of
+        // the moved regions now lies exactly on a solid's.
+        guard shapes.allSatisfy({ outlineNodes[$0.id] != nil }) else { return false }
+        let profiles = moved.keys.compactMap(after.sketch).flatMap(after.profiles(in:))
+        guard !profiles.contains(where: isCovered) else { return false }
+        for shape in shapes {
+            guard let node = outlineNodes[shape.id]?.node else { continue }
+            node.simdTransform = shape.plane.basis
+            node.simdPosition = shape.plane.position(height: 0.035)
+        }
+        for profile in profiles {
+            guard let node = fillNodes[profile.id]?.node else { continue }
+            node.simdTransform = profile.plane.basis
+            node.simdPosition = profile.plane.position(height: 0.01)
+        }
         return true
     }
 
@@ -2304,12 +2358,27 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
             }
             return
         }
-        if session.tool.isFaceFeature, session.sketchMode?.face != nil {
+        if session.tool == .text, session.isPickingTextEdge {
+            // Parallel to an Edge: the straight face edge under the Pencil, or none (keeps the angle).
+            if let (a, b) = textEdge(near: point) { session.turnTextParallel(to: a, b) } else { session.cancelTextEdgePick() }
+            return
+        }
+        // Text being edited may be on any sketch plane, as a text sketch can be moved anywhere.
+        if session.tool.isFaceFeature, session.sketchMode?.face != nil || (session.tool == .text && session.textDraft != nil) {
             if let local = pointOnPlane(point, plane: session.plane) {
-                let result = snapped(local)
+                if session.tool == .text, let draft = session.textDraft, textHitArea()?.contains(point) == true {
+                    // On the text: drag it from where it is.
+                    textDrag = (local, draft.center, session.plane, false)
+                    return
+                }
+                let result = snapped(local, align: session.tool == .text)
                 switch session.tool {
                 case .hole: session.placeHole(at: result.point)
-                case .text: session.placeText(at: result.point)
+                case .text:
+                    // Placed where the Pencil comes down, and dragged from there if it moves on.
+                    session.placeText(at: result.point)
+                    if let draft = session.textDraft { textDrag = (local, draft.center, session.plane, false) }
+                    liveSnap = (result, session.plane)
                 default: session.placePeg(at: result.point)
                 }
                 session.snapLabel = result.label
@@ -2571,6 +2640,16 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
             session.updateTransform(amount)
             return
         }
+        if let drag = textDrag {
+            guard drag.moved || distance(point, pencilStartScreen) > 4, let local = pointOnPlane(point, plane: drag.plane) else { return }
+            textDrag?.moved = true
+            // The anchor follows the Pencil and snaps, lining up with the face's dots on the way.
+            let result = snapped(drag.center + (local - drag.start), align: true)
+            liveSnap = (result, drag.plane)
+            session.moveText(to: result.point, building: false)
+            session.snapLabel = result.label
+            return
+        }
         if draggingShell {
             var thickness = shellStartThickness - Double(point.y - pencilStartScreen.y) * unitsPerPoint * 0.25
             if session.snapEnabled { thickness = session.lengthUnit.rounded(thickness) }
@@ -2664,6 +2743,11 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
         if cancelled && draggingExtrusion { session.extrusionDepth = extrusionStartDepth }
         if cancelled && draggingFinish { session.setFinishSize(finishStartSize) }
         if cancelled && draggingShell { session.setShellThickness(shellStartThickness) }
+        if let drag = textDrag {
+            textDrag = nil
+            // The solid preview is built once, at lift; a cancelled drag puts the text back.
+            if cancelled { session.moveText(to: drag.center) } else if drag.moved, let center = session.textDraft?.center { session.moveText(to: center) }
+        }
         if transformGesture != nil {
             transformGesture = nil
             session.finishTransform(cancelled: cancelled)
@@ -2830,8 +2914,34 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
     }
 
     /// Sketch points and lines snap whether Snap is on or not; Snap adds the grid and alignment.
+    /// Where a Pencil-down picks up the text being placed: its letters' box on screen, and a margin.
+    private func textHitArea() -> CGRect? {
+        guard let draft = session.textDraft, let spec = draft.spec else { return nil }
+        let corners = spec.boxCorners.map { project(draft.plane.world($0)) }
+        guard let minX = corners.map(\.x).min(), let maxX = corners.map(\.x).max(),
+              let minY = corners.map(\.y).min(), let maxY = corners.map(\.y).max() else { return nil }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY).insetBy(dx: -10, dy: -10)
+    }
+
+    /// The straight face edge (of those text can turn along) nearest `point` on screen, within reach.
+    private func textEdge(near point: CGPoint) -> (Point2, Point2)? {
+        guard let plane = session.textDraft?.plane else { return nil }
+        let pencil = Point2(x: point.x, y: point.y)
+        var best: (line: (Point2, Point2), distance: Double)?
+        for (a, b) in session.textEdgeLines {
+            let sa = project(plane.world(a)), sb = project(plane.world(b))
+            let d = Geometry.distance(pencil, toSegment: Point2(x: sa.x, y: sa.y), Point2(x: sb.x, y: sb.y))
+            if d < 18, d < (best?.distance ?? .infinity) { best = ((a, b), d) }
+        }
+        return best?.line
+    }
+
     private func snapped(_ point: Point2, start: Point2? = nil, align: Bool = false) -> SnapResult {
-        SketchSnap.snap(point, start: start, shapes: session.workspace.visible.shapes, plane: session.plane,
+        // Letters are not snapped to: a text sketch's many ends and arc centers would pull at every
+        // stroke near it (and text being edited at its own letters where they were).
+        let letters = session.textSketchIDs
+        let shapes = letters.isEmpty ? session.workspace.visible.shapes : session.workspace.visible.shapes.filter { $0.sketch.map { !letters.contains($0) } ?? true }
+        return SketchSnap.snap(point, start: start, shapes: shapes, plane: session.plane,
                         grid: session.snapGrid, tolerance: unitsPerPoint * SketchSnap.reach, align: align,
                         guides: session.sketchMode?.plane == session.plane ? session.sketchGuides : [],
                         origin: worldOrigin(on: session.plane), gridSnapping: session.snapEnabled)
@@ -4652,12 +4762,34 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
             return labels
         }
         if let draft = session.textDraft {
-            // Height above the text, depth below it.
-            let points = draft.spec?.loops.flatMap { [$0.start] + $0.segments.flatMap(\.points) }.map { project(draft.plane.world($0)) } ?? []
+            // The clear distance from the letters to the face's edges beside them, square to each
+            // edge; height, depth, and angle in a column on the side without one.
+            let corners = (draft.spec?.boxCorners ?? []).map { project(draft.plane.world($0)) }
             let center = project(draft.plane.world(draft.center))
-            let top = points.map(\.y).min() ?? center.y - 20, bottom = points.map(\.y).max() ?? center.y + 20
-            return [CanvasDimension(target: .textHeight, value: draft.height, center: CGPoint(x: center.x, y: top - 26)),
-                    CanvasDimension(target: .textDepth, value: abs(draft.depth), center: CGPoint(x: center.x, y: bottom + 26))]
+            let left = corners.map(\.x).min() ?? center.x - 20, right = corners.map(\.x).max() ?? center.x + 20
+            let middle = corners.isEmpty ? center.y : (corners.map(\.y).min()! + corners.map(\.y).max()!) / 2
+            var labels: [CanvasDimension] = []
+            var gapOnLeft = false
+            for gap in session.textEdgeGaps {
+                let a = project(draft.plane.world(gap.from)), b = project(draft.plane.world(gap.to))
+                let dx = b.x - a.x, dy = b.y - a.y, length = hypot(dx, dy)
+                var label = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), extensions: [(CGPoint, CGPoint)] = []
+                if length < 64 {
+                    // Too short for the value between: it goes just past the edge.
+                    let along = length > 0.5 ? CGPoint(x: dx / length, y: dy / length) : CGPoint(x: gap.axis == 0 ? CGFloat(gap.side) : 0, y: gap.axis == 0 ? 0 : -CGFloat(gap.side))
+                    label = CGPoint(x: b.x + along.x * 40, y: b.y + along.y * 30)
+                    extensions = [(b, label)]
+                }
+                if abs(dx) > abs(dy), dx < 0 { gapOnLeft = true }
+                labels.append(CanvasDimension(target: .textGap(gap.axis), value: gap.distance, center: label,
+                                              baseline: length > 0.5 ? (a, b) : nil, extensions: extensions))
+            }
+            let column = gapOnLeft ? right + 48 : left - 48
+            // A text sketch has no depth until it is extruded.
+            labels += [CanvasDimension(target: .textHeight, value: draft.height, center: CGPoint(x: column, y: middle - 28)),
+                       CanvasDimension(target: .textAngle, value: draft.angle, center: CGPoint(x: column, y: draft.makesSketch ? middle : middle + 28))]
+            if !draft.makesSketch { labels.append(CanvasDimension(target: .textDepth, value: abs(draft.depth), center: CGPoint(x: column, y: middle))) }
+            return labels
         }
         if let draft = session.threadDraft, let body = session.workspace.bodies.first(where: { $0.id == draft.bodyID }) {
             // Diameter and pitch beside the middle of the thread.
@@ -4988,7 +5120,8 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
             // The snap points of every shape on the plane: ends, corners, centers, and side middles.
             let plane = session.plane
             let dots = UIBezierPath()
-            for shape in planeShapes where shape.id != editableShape?.id && shape.id != session.preview?.id {
+            let letters = session.textSketchIDs
+            for shape in planeShapes where shape.id != editableShape?.id && shape.id != session.preview?.id && !(shape.sketch.map(letters.contains) ?? false) {
                 for point in shape.snapPoints { addDot(dots, at: project(plane.world(point, height: 0.05)), size: 7) }
                 for point in shape.snapMiddles { addDot(dots, at: project(plane.world(point, height: 0.05)), size: 5) }
             }
@@ -5050,6 +5183,31 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
             }
             outline.lineWidth = 1.2
             o.stroke(outline, session.textError == nil ? blue : .systemRed)
+            // The letters' box (what the edge distances measure from), and the anchor on it.
+            let corners = spec.boxCorners.map { project(draft.plane.world($0)) }
+            if let first = corners.first {
+                let box = UIBezierPath()
+                box.move(to: first)
+                corners.dropFirst().forEach { box.addLine(to: $0) }
+                box.close()
+                box.lineWidth = 0.8
+                box.setLineDash([4, 3], count: 2, phase: 0)
+                o.stroke(box, blue.withAlphaComponent(0.7))
+            }
+            let anchor = project(draft.plane.world(draft.center))
+            let dot = UIBezierPath(ovalIn: CGRect(x: anchor.x - 4, y: anchor.y - 4, width: 8, height: 8))
+            dot.lineWidth = 1.5
+            o.fillAndStroke(dot, fill: .white, stroke: blue)
+            if session.isPickingTextEdge {
+                // The straight edges the text can turn along.
+                let edges = UIBezierPath()
+                for (a, b) in session.textEdgeLines {
+                    edges.move(to: project(draft.plane.world(a)))
+                    edges.addLine(to: project(draft.plane.world(b)))
+                }
+                edges.lineWidth = 3
+                o.stroke(edges, UIColor(red: 0.58, green: 0.36, blue: 0.96, alpha: 0.85))
+            }
         }
         if let draft = session.pegDraft {
             // The peg's outline, and its socket's (wider by the clearance) dashed around it.

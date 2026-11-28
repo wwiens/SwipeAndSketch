@@ -962,9 +962,12 @@ struct WorkspaceView: View {
     @ViewBuilder private func sketchActions(_ sketch: Sketch) -> some View {
         stripLabel(session.sketchName(of: sketch.id) ?? "Sketch", id: "selection.sketchName")
         if session.canExtrude {
-            // Every region of the sketch at once.
+            // Every region of the sketch at once (a text sketch's letters).
             stripButton("Extrude", icon: .extrude, id: "selection.extrude") { session.beginExtrusion() }
             stripButton("Revolve", icon: .revolve, id: "selection.revolve") { session.beginRevolve() }
+        }
+        if session.canEditTextSketch(sketch.id) {
+            stripButton("Edit Text", icon: .text, id: "selection.editText") { session.editTextSketch(sketch.id) }
         }
         AnyView(transformMenu(solid: false))
     }
@@ -1829,6 +1832,39 @@ struct WorkspaceView: View {
         .accessibilityIdentifier("hole.size")
     }
 
+    /// The Text tool's Placement menu (November 27, 2026): the anchor, the point of the text that
+    /// stays put, snaps, and is measured from; and its turn.
+    private func textPlacementMenu(_ draft: TextDraft) -> some View {
+        Menu {
+            Section("Anchor Across") {
+                ForEach(TextAnchor.Horizontal.allCases, id: \.self) { side in
+                    Button(side == draft.anchor.horizontal ? "\(side.title) (in use)" : side.title) {
+                        session.setTextAnchor(TextAnchor(horizontal: side, vertical: draft.anchor.vertical))
+                    }
+                    .accessibilityIdentifier("text.anchor.\(side.rawValue)")
+                }
+            }
+            Section("Anchor Up and Down") {
+                ForEach(TextAnchor.Vertical.allCases, id: \.self) { side in
+                    Button(side == draft.anchor.vertical ? "\(side.title) (in use)" : side.title) {
+                        session.setTextAnchor(TextAnchor(horizontal: draft.anchor.horizontal, vertical: side))
+                    }
+                    .accessibilityIdentifier("text.anchor.\(side.rawValue)")
+                }
+            }
+            Section("Turn") {
+                Button("Rotate 90°") { session.rotateText() }.accessibilityIdentifier("text.rotate")
+                Button("Parallel to an Edge") { session.beginTextEdgePick() }.accessibilityIdentifier("text.parallel")
+                if draft.angle != 0 { Button("Level (0°)") { session.setTextAngle(0) }.accessibilityIdentifier("text.level") }
+            }
+        } label: {
+            Text("Placement").font(.system(size: 15, weight: .medium)).padding(.horizontal, 6)
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("Placement, anchor \(draft.anchor.title)")
+        .accessibilityIdentifier("text.placement")
+    }
+
     /// The Text tool's font menu (November 24, 2026): All Fonts… for every font on the iPad, the font
     /// in use and those used lately from All Fonts, then the suggested fonts.
     private func textFontMenu(_ draft: TextDraft) -> some View {
@@ -1871,12 +1907,16 @@ struct WorkspaceView: View {
                         .font(.system(size: 16)).textFieldStyle(.roundedBorder).frame(width: 200)
                         .autocorrectionDisabled().accessibilityIdentifier("text.content")
                     textFontMenu(draft)
-                    Picker("Style", selection: Binding(get: { draft.style }, set: { session.setTextStyle($0) })) {
-                        ForEach(TextStyle.allCases, id: \.self) { Text($0.title).tag($0) }
+                    // Text made before November 27, 2026 is a step of its solid: raised, sunk, or embedded.
+                    // A text sketch is extruded afterwards instead.
+                    if !draft.makesSketch {
+                        Picker("Style", selection: Binding(get: { draft.style }, set: { session.setTextStyle($0) })) {
+                            ForEach(TextStyle.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.segmented).frame(width: 240).accessibilityIdentifier("text.style")
                     }
-                    .pickerStyle(.segmented).frame(width: 240).accessibilityIdentifier("text.style")
                     // Embedded: the color of the inlay solid that fills the letters.
-                    if draft.embedded {
+                    if draft.embedded && !draft.makesSketch {
                         Menu {
                             ForEach(BodyColor.allCases, id: \.self) { color in
                                 Button { session.setTextInlayColor(color) } label: {
@@ -1893,8 +1933,7 @@ struct WorkspaceView: View {
                         }
                         .accessibilityLabel("Inlay color, \(draft.inlayColor.title)").accessibilityIdentifier("text.inlayColor")
                     }
-                    Button { session.rotateText() } label: { Text("Rotate 90°").font(.system(size: 15, weight: .medium)) }
-                        .accessibilityIdentifier("text.rotate")
+                    textPlacementMenu(draft)
                     if session.isBuildingText { ProgressView().controlSize(.small).padding(.trailing, 4) }
                 }
                 .padding(6).background(white.opacity(0.94), in: RoundedRectangle(cornerRadius: 10))

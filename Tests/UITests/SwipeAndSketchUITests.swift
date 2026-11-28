@@ -645,8 +645,8 @@ import XCTest
             XCUIDevice.shared.orientation = orientation
             let inlay = app.buttons["text.inlayColor"]
             XCTAssertTrue(inlay.waitForExistence(timeout: 5))
-            XCTAssertTrue(inlay.isHittable && app.buttons["text.rotate"].isHittable && app.textFields["text.content"].isHittable, "\(orientation.rawValue)")
-            XCTAssertTrue(app.frame.contains(app.buttons["text.rotate"].frame), "The bar stays on screen")
+            XCTAssertTrue(inlay.isHittable && app.buttons["text.placement"].isHittable && app.textFields["text.content"].isHittable, "\(orientation.rawValue)")
+            XCTAssertTrue(app.frame.contains(app.buttons["text.placement"].frame), "The bar stays on screen")
             attach("Embedded text bar, \(orientation == .portrait ? "portrait" : "landscape")")
         }
         app.buttons["text.inlayColor"].tap()
