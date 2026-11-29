@@ -2,14 +2,22 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 // Export: a print-ready 3MF (parts named as in the Model Tree, placed on the printer's plate, with
-// a preview picture) or an STL. The file is shared, or saved straight into a chosen print folder,
+// a preview picture) or an STL. The file is shared, or saved straight into one folder picked once,
 // such as one in iCloud Drive that a slicer on a Mac opens, replacing the last version, so each
-// change is one tap away from the printer (Send to Slicer).
+// change is one tap away from the printer (Save to Folder).
 
-/// The Export sheet (from the project menu or a selection's Export).
+/// The Export sheet: from the project menu (all visible solids), or a selection's Export (its solids).
 enum PrintSheetMode: String, Identifiable {
-    case export
+    case export, selection
     var id: String { rawValue }
+}
+
+/// The open Export sheet's progress (user request, November 27, 2026): the tapped way out shows a
+/// spinner while the file is built, and Save to Folder says where the file went.
+enum PrintExportState: Equatable {
+    case working(toFolder: Bool)
+    case saved(fileName: String, folder: String, at: Date)
+    case failed(toFolder: Bool, message: String)
 }
 
 /// Which solids go to the printer.
@@ -37,7 +45,7 @@ extension PrintLayout {
     }
 }
 
-/// The remembered print folder (a security-scoped bookmark).
+/// The folder Save to Folder remembers (a security-scoped bookmark).
 enum PrintFolder {
     private static let key = "print.folderBookmark"
     static var url: URL? {
@@ -54,7 +62,7 @@ enum PrintFolder {
         UserDefaults.standard.set(try url.bookmarkData(), forKey: key)
     }
 
-    /// Saves an export into the print folder, replacing the last version, so the slicer's recent
+    /// Saves an export into the chosen folder, replacing the last version, so the slicer's recent
     /// file is always the newest. Returns where it went.
     static func save(_ data: Data, named fileName: String, in folder: URL) throws -> URL {
         let access = folder.startAccessingSecurityScopedResource()
@@ -98,7 +106,10 @@ extension ModelingSession {
 
     /// Whether the parts fit the plate as laid out (from the solids' boxes).
     func printFits(_ choice: PrintParts) -> Bool {
-        let boxes = printParts(choice).compactMap { try? SolidKernel.solid(for: $0.body).bounds }
+        // Grouped as the 3MF prints them: an inlay sits in its solid's letters, not beside it.
+        let parts = printParts(choice)
+        let bounds = parts.map { try? SolidKernel.solid(for: $0.body).bounds }
+        let boxes = ModelExport.printObjects(parts).compactMap { ModelExport.union($0.compactMap { bounds[$0] }) }
         return PrintLayout.Placement.offsets(for: boxes, layout: printLayout).fits
     }
 
@@ -111,139 +122,376 @@ extension ModelingSession {
         }
     }
 
-    /// Writes the 3MF (print-ready) or STL off the main thread, then shares it or saves it into the print folder.
+    /// Writes the 3MF (print-ready) or STL off the main thread, then shares it or saves it into the
+    /// chosen folder. The Export sheet stays open meanwhile, its tapped row showing the progress.
     func sendToPrinter(_ choice: PrintParts, toFolder: Bool, format: ModelExport.Format = .threeMF) {
         let parts = printParts(choice)
         guard !parts.isEmpty, !isProjectBusy else { return }
         let folder = toFolder ? PrintFolder.url : nil
         if toFolder && folder == nil { return }
         cancelTransient()
-        printSheet = nil
         isProjectBusy = true
-        status = toFolder ? "Sending to the print folder…" : "Exporting \(format.title)…"
-        let layout = printLayout, name = projectName, thumbnail = thumbnailProvider?()
-        if let previous = exportItem?.url.deletingLastPathComponent() { try? FileManager.default.removeItem(at: previous) }
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let result = Result { () throws -> URL in
-                let data = try ModelExport.file(parts, format: format, title: name, layout: layout, thumbnail: thumbnail)
-                let fileName = ModelExport.fileName(name, format: format)
-                if let folder { return try PrintFolder.save(data, named: fileName, in: folder) }
-                return try ExportFiles.temporary(data, named: fileName)
-            }
-            await self?.finishPrintExport(result, toFolder: folder != nil, format: format)
+        printExportState = .working(toFolder: toFolder)
+        status = toFolder ? "Saving to the folder…" : "Exporting \(format.title)…"
+        let layout = printLayout, name = projectName
+        for item in [exportItem, printShareItem].compactMap({ $0 }) {
+            try? FileManager.default.removeItem(at: item.url.deletingLastPathComponent())
+        }
+        Task { [weak self] in
+            // Let the spinner reach the screen before the canvas picture, which is drawn on the main
+            // thread and holds it for a moment. Nothing in the row animates, so that moment cannot
+            // freeze it halfway (the old title over the new one); the spinner turns on its own.
+            try? await Task.sleep(for: .milliseconds(80))
+            let thumbnail = self?.thumbnailProvider?()
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { () throws -> URL in
+                    let data = try ModelExport.file(parts, format: format, title: name, layout: layout, thumbnail: thumbnail)
+                    let fileName = ModelExport.fileName(name, format: format)
+                    if let folder { return try PrintFolder.save(data, named: fileName, in: folder) }
+                    return try ExportFiles.temporary(data, named: fileName)
+                }
+            }.value
+            self?.finishPrintExport(result, toFolder: folder != nil, format: format)
         }
     }
 
     private func finishPrintExport(_ result: Result<URL, any Error>, toFolder: Bool, format: ModelExport.Format) {
         isProjectBusy = false
+        // Closed while working: the canvas shares the file and shows any error instead.
+        let sheetOpen = printSheet != nil
         switch result {
         case .success(let url):
             donateExport(format, toFolder: toFolder)
             if toFolder {
-                status = "Sent \(url.lastPathComponent) to \(url.deletingLastPathComponent().lastPathComponent)"
+                let folderName = url.deletingLastPathComponent().lastPathComponent
+                status = "Saved \(url.lastPathComponent) to \(folderName)"
+                if sheetOpen { printExportState = .saved(fileName: url.lastPathComponent, folder: folderName, at: Date()) }
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
+                AccessibilityNotification.Announcement("Saved \(url.lastPathComponent) to \(folderName)").post()
             } else {
-                exportItem = ExportItem(url: url)
+                printExportState = nil
+                if sheetOpen { printShareItem = ExportItem(url: url) } else { exportItem = ExportItem(url: url) }
                 status = "Exported \(format.title)"
             }
         case .failure(let error):
             status = "Not exported"
-            saveError = (toFolder ? "Could not save to the print folder. " : "Export failed. ") + error.localizedDescription
+            let message = (toFolder ? "Could not save to the folder. " : "Export failed. ") + error.localizedDescription
+            if sheetOpen { printExportState = .failed(toFolder: toFolder, message: message) } else { saveError = message }
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
     }
 }
 
-/// Export: the format (3MF or STL), which parts, how a 3MF sits on the plate, and where the file
-/// goes (the print folder a slicer opens, or the share sheet).
+/// Export, quick by default (user request, November 22, 2026): one card saying what goes out (the
+/// file, its solids, about how much filament), then the two ways out, Export… (the share sheet:
+/// Files, AirDrop, a slicer app) and Save to Folder (one folder picked once, the last copy replaced
+/// each time). Everything else is under Options: parts, format, a 3MF's plate, the folder, and the
+/// estimate. The choices are kept for next time.
 struct PrintSheet: View {
     @Bindable var session: ModelingSession
     let mode: PrintSheetMode
     @State private var parts = PrintParts.visible
+    @State private var showsOptions = false
     @State private var choosingFolder = false
+    /// Save to Folder with no folder yet: pick one, then save there as soon as the picker closes.
+    @State private var saveAfterPicking = false
+    @State private var pickedFolder: URL?
     @AppStorage("export.format") private var formatName = ModelExport.Format.threeMF.rawValue
     private var format: ModelExport.Format { ModelExport.Format(rawValue: formatName) ?? .threeMF }
 
     var body: some View {
-        let count = session.printParts(.visible).count
-        NavigationStack {
-            Form {
-                Section {
+        // The sheet fits its content. A navigation stack has no height of its own, so the quick
+        // page draws its own bar and Options (a form, which scrolls) asks for a height.
+        ZStack {
+            if showsOptions {
+                NavigationStack {
+                    ExportOptions(session: session, parts: $parts, formatName: $formatName) {
+                        saveAfterPicking = false; choosingFolder = true
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { withAnimation(.snappy) { showsOptions = false } }
+                                .accessibilityIdentifier("export.optionsDone")
+                        }
+                    }
+                }
+                .frame(idealHeight: 680)
+                .transition(.move(edge: .trailing))
+            } else {
+                quick.transition(.move(edge: .leading))
+            }
+        }
+        .presentationBackground(Color("ss-canvas"))
+        .sheet(isPresented: $choosingFolder, onDismiss: folderPickerClosed) {
+            FolderPicker { url in pickedFolder = url }.ignoresSafeArea()
+        }
+        // The file is shared from here, over this sheet. Shared (saved, sent, opened in an app), the
+        // export is done and both close; cancelled, Export stays open to try again.
+        .sheet(item: $session.printShareItem) { item in
+            ShareSheet(url: item.url) { completed in
+                if completed { session.printSheet = nil }
+            }
+            .ignoresSafeArea()
+        }
+        // A save's confirmation stands for that file: changing what goes out clears it.
+        .onChange(of: parts) { clearSaved() }
+        .onChange(of: formatName) { clearSaved() }
+        .onChange(of: session.printLayout) { clearSaved() }
+        // Export from a selection (or with a group selected) starts with just its solids.
+        .onAppear {
+            if mode == .selection || session.selectedGroup != nil, !session.printParts(.selected).isEmpty { parts = .selected }
+        }
+        .tint(Color("ss-violet"))
+        .preferredColorScheme(.light)
+        .presentationSizing(.form.fitted(horizontal: false, vertical: true))
+    }
+
+    /// The card, then the two ways out, sized to fit (no empty sheet below them).
+    private var quick: some View {
+        let chosen = session.printParts(parts), total = PartsList.total(session.partsList(parts))
+        let ink = Color("ss-ink"), muted = Color("ss-muted"), folder = session.printFolderName
+        return VStack(alignment: .leading, spacing: 20) {
+            ZStack {
+                Text("Export").font(.headline).foregroundStyle(ink).accessibilityAddTraits(.isHeader)
+                HStack {
+                    Button(isSaved ? "Done" : "Cancel") { session.printSheet = nil }
+                        .buttonStyle(.glass).controlSize(.large)
+                        .accessibilityIdentifier("export.close")
+                    Spacer()
+                }
+            }
+            .padding(.horizontal, -4)
+            VStack(alignment: .leading, spacing: 8) {
+                Button { withAnimation(.snappy) { showsOptions = true } } label: {
+                    HStack(spacing: 14) {
+                        Text(format.title)
+                            .font(.system(.subheadline, design: .rounded).weight(.bold)).foregroundStyle(ink)
+                            .frame(width: 48, height: 48)
+                            .background(SSIcon.export.tileColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(ModelExport.fileName(session.projectName, format: format))
+                                .font(.headline).foregroundStyle(ink).lineLimit(1).truncationMode(.middle)
+                            Text(chosen.isEmpty ? "No visible solids to export." : "\(partsSummary(chosen.count)) · about \(total.weightText) of filament")
+                                .font(.subheadline).foregroundStyle(muted).monospacedDigit()
+                        }
+                        Spacer(minLength: 8)
+                        Text("Options").font(.body.weight(.semibold)).foregroundStyle(Color("ss-violet"))
+                    }
+                    .padding(14).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .background(card)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint("Parts, format, plate, folder, and estimate")
+                .accessibilityIdentifier("export.options")
+                // Seen here too, since it changes what the slicer does.
+                if format == .threeMF, !chosen.isEmpty, !session.printFits(parts) {
+                    Text("Too big for one \(formatted(session.printLayout.bed.x)) × \(formatted(session.printLayout.bed.y)) mm plate; your slicer will ask to arrange the parts.")
+                        .font(.footnote).foregroundStyle(Color("ss-coral")).padding(.horizontal, 14)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("export.fitWarning")
+                }
+            }
+            VStack(spacing: 0) {
+                let state = session.printExportState
+                actionRow(state == .working(toFolder: false) ? "Preparing \(format.title)…" : "Export \(format.title)…",
+                          detail: rowDetail(toFolder: false) ?? "Save to Files, AirDrop, or open it in a slicer app.",
+                          icon: .export, mark: rowMark(toFolder: false), id: "print.share") {
+                    session.sendToPrinter(parts, toFolder: false, format: format)
+                }
+                Divider().padding(.leading, 54)
+                actionRow(state == .working(toFolder: true) ? "Saving to “\(folder ?? "Folder")”…" : folder.map { "Save to “\($0)”" } ?? "Save to Folder…",
+                          detail: rowDetail(toFolder: true) ?? (folder == nil ? "Pick a folder once, such as one your slicer opens in iCloud Drive. Later saves go straight there." :
+                            "Replaces the copy there, so your slicer opens the newest."),
+                          icon: .send, mark: rowMark(toFolder: true), id: "print.saveToFolder") {
+                    if session.isProjectBusy { return }
+                    if folder == nil { saveAfterPicking = true; choosingFolder = true }
+                    else { session.sendToPrinter(parts, toFolder: true, format: format) }
+                }
+            }
+            .background(card)
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            // Busy, taps wait (sendToPrinter ignores them), but nothing here is disabled: the row at
+            // work stays bright so its spinner reads, and only the other dims.
+            .disabled(chosen.isEmpty)
+            .opacity(chosen.isEmpty ? 0.45 : 1)
+        }
+        .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 14)
+        .frame(maxWidth: .infinity, alignment: .top)
+    }
+
+    private var isSaved: Bool {
+        if case .saved = session.printExportState { return true }
+        return false
+    }
+
+    private func clearSaved() {
+        if session.printExportState.map({ if case .working = $0 { return false } else { return true } }) == true {
+            session.printExportState = nil
+        }
+    }
+
+    private var card: some View {
+        RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(uiColor: .secondarySystemGroupedBackground))
+    }
+
+    /// What a way out shows beside its title: its glyph, a spinner while its file is built, a lime
+    /// check once saved, or a coral one when it failed.
+    private enum RowMark { case icon, working, saved, failed }
+
+    private func rowMark(toFolder: Bool) -> RowMark {
+        switch session.printExportState {
+        case .working(let folder) where folder == toFolder: return .working
+        case .saved where toFolder: return .saved
+        case .failed(let folder, _) where folder == toFolder: return .failed
+        default: return .icon
+        }
+    }
+
+    /// The row's line in place of where the file goes: the save just made, or why it failed.
+    private func rowDetail(toFolder: Bool) -> String? {
+        switch session.printExportState {
+        case .saved(let fileName, let folder, let at) where toFolder:
+            return "Saved “\(fileName)” to “\(folder)” at \(at.formatted(date: .omitted, time: .shortened))."
+        case .failed(let folder, let message) where folder == toFolder: return message
+        default: return nil
+        }
+    }
+
+    /// A way out, as in the Import sheet: a glyph, what it does, and a line on where the file goes.
+    private func actionRow(_ title: String, detail: String, icon: SSIcon, mark: RowMark, id: String, action: @escaping () -> Void) -> some View {
+        // The row changes at once (spinner, new title): no fade that the canvas picture, taken on the
+        // main thread just after, could freeze halfway with the old title still showing.
+        Button { withTransaction(Transaction(animation: nil)) { action() } } label: {
+            HStack(alignment: .top, spacing: 14) {
+                Group {
+                    switch mark {
+                    case .icon: SSIconGlyph(icon: icon, size: 26, color: Color("ss-violet"))
+                    case .working: ProgressView().tint(Color("ss-violet"))
+                    case .saved:
+                        SSIconGlyph(icon: .done, size: 18, color: Color("ss-ink"))
+                            .frame(width: 26, height: 26).background(Color("ss-lime"), in: Circle())
+                    case .failed:
+                        SSIconGlyph(icon: .help, size: 18, color: Color("ss-paper"))
+                            .frame(width: 26, height: 26).background(Color("ss-coral"), in: Circle())
+                    }
+                }
+                .frame(width: 26, height: 26).padding(.top, 2)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.body.weight(.semibold)).foregroundStyle(Color("ss-ink"))
+                        .contentTransition(.identity)
+                    Text(detail).font(.footnote).contentTransition(.identity)
+                        .foregroundStyle(mark == .saved ? Color("ss-ink") : mark == .failed ? Color("ss-coral") : Color("ss-muted"))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("\(id).detail")
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 14).contentShape(Rectangle())
+        }
+        .buttonStyle(ExportRowStyle())
+        .opacity(session.isProjectBusy && mark != .working ? 0.45 : 1)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(title).accessibilityHint(detail)
+        .accessibilityValue(mark == .working ? "In progress" : mark == .saved ? "Saved" : "")
+        .accessibilityIdentifier(id)
+    }
+
+    /// A pressed row shades, like a list cell, without the plain style's fade back on release.
+    private struct ExportRowStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .background(configuration.isPressed ? Color(uiColor: .systemFill) : .clear)
+                .transaction { $0.animation = nil }
+        }
+    }
+
+    private func partsSummary(_ count: Int) -> String {
+        let solids = count == 1 ? "1 solid" : "\(count) solids"
+        switch parts {
+        case .visible: return count == 1 ? "1 visible solid" : "\(count) visible solids"
+        case .selected:
+            if let group = session.selectedGroup, let name = session.workspace.groupNames[group] { return "\(solids) in \(name)" }
+            return count == 1 ? "1 selected solid" : "\(count) selected solids"
+        }
+    }
+
+    /// A folder picked for Save to Folder is remembered, then saved into at once.
+    private func folderPickerClosed() {
+        defer { pickedFolder = nil; saveAfterPicking = false }
+        guard let url = pickedFolder else { return }
+        session.rememberPrintFolder(url)
+        if saveAfterPicking, session.printFolderName != nil { session.sendToPrinter(parts, toFolder: true, format: format) }
+    }
+}
+
+/// Export's Options: every setting behind the quick sheet, kept for next time (the parts only for
+/// this export).
+private struct ExportOptions: View {
+    @Bindable var session: ModelingSession
+    @Binding var parts: PrintParts
+    @Binding var formatName: String
+    var chooseFolder: () -> Void
+
+    var body: some View {
+        let format = ModelExport.Format(rawValue: formatName) ?? .threeMF
+        let count = session.printParts(.visible).count, folder = session.printFolderName
+        Form {
+            Section {
+                Picker("Parts", selection: $parts) {
+                    Text(count == 1 ? "The visible solid" : "All \(count) visible solids").tag(PrintParts.visible)
+                    if session.selectedGroup.map({ !session.workspace.contents(of: $0).bodies.isEmpty }) == true {
+                        Text("The selected group").tag(PrintParts.selected)
+                    } else if !session.printParts(.selected).isEmpty {
+                        Text(session.printParts(.selected).count == 1 ? "The selected solid" : "The selected solids").tag(PrintParts.selected)
+                    }
+                }
+                .accessibilityIdentifier("print.parts")
+                LabeledContent("Format") {
                     Picker("Format", selection: $formatName) {
                         ForEach(ModelExport.Format.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
                     }
-                    .pickerStyle(.segmented).accessibilityIdentifier("export.format")
-                } header: { Text("Format") } footer: {
-                    Text(format == .threeMF ? "Print-ready: each part named as in the Model Tree, placed on your plate, with a picture of the view as its preview. Most slicers open it directly." :
-                            "One watertight mesh in millimeters, as modeled, for any slicer or mesh tool. Parts are not named or placed on a plate.")
+                    .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 180)
+                    .accessibilityIdentifier("export.format")
                 }
-                Section {
-                    Picker("Parts", selection: $parts) {
-                        Text(count == 1 ? "The visible solid" : "All \(count) visible solids").tag(PrintParts.visible)
-                        if session.selectedGroup.map({ !session.workspace.contents(of: $0).bodies.isEmpty }) == true {
-                            Text("The selected group").tag(PrintParts.selected)
-                        } else if !session.printParts(.selected).isEmpty {
-                            Text(session.printParts(.selected).count == 1 ? "The selected solid" : "The selected solids").tag(PrintParts.selected)
-                        }
-                    }
-                    .accessibilityIdentifier("print.parts")
-                    // Export from a selected group starts with just its solids.
-                    .onAppear { if session.selectedGroup != nil, !session.printParts(.selected).isEmpty { parts = .selected } }
-                } header: { Text("Parts") } footer: {
-                    if format == .threeMF { Text("Each part is named as in the Model Tree, so the slicer's object list matches.") }
-                }
-                if format == .threeMF {
-                    Section {
-                        Picker("Placement", selection: $session.printLayout.placement) {
-                            ForEach(PrintLayout.Placement.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.segmented).accessibilityIdentifier("print.placement")
-                        Picker("Plate", selection: Binding(get: { session.printLayout.bed }, set: { session.printLayout.bed = $0 })) {
-                            ForEach(PrintLayout.beds, id: \.title) { Text($0.title).tag($0.size) }
-                            if !PrintLayout.beds.contains(where: { $0.size == session.printLayout.bed }) {
-                                Text(session.printLayout.bedTitle).tag(session.printLayout.bed)
-                            }
-                        }
-                        .accessibilityIdentifier("print.bed")
-                        if !session.printFits(parts) {
-                            Text("These parts do not all fit on one plate; the slicer will ask to arrange them.")
-                                .font(.footnote).foregroundStyle(Color("ss-coral"))
-                        }
-                    } header: { Text("Plate") } footer: {
-                        Text(session.printLayout.placement == .arranged ? "Parts are laid side by side, each resting on the plate, so a lid and its box print together." :
-                                "Parts keep their places in the model, lifted onto the middle of the plate.")
-                    }
-                }
-                Section {
-                    Button {
-                        session.sendToPrinter(parts, toFolder: true, format: format)
-                    } label: {
-                        Label { Text(session.printFolderName.map { "Save to “\($0)”" } ?? "Save to a Print Folder") }
-                            icon: { Image(SSIcon.send.assetName).renderingMode(.template) }
-                    }
-                    .disabled(session.printFolderName == nil).accessibilityIdentifier("print.saveToFolder")
-                    Button(session.printFolderName == nil ? "Choose Print Folder…" : "Change Print Folder…") { choosingFolder = true }
-                        .accessibilityIdentifier("print.chooseFolder")
-                } header: { Text("Send to Slicer") } footer: {
-                    Text("Pick a folder in iCloud Drive once; each send replaces the file there, so the slicer on your Mac always opens the newest version.")
-                }
-                Section {
-                    Button { session.sendToPrinter(parts, toFolder: false, format: format) } label: {
-                        Label { Text("Share or Open in Another App…") }
-                            icon: { Image(SSIcon.export.assetName).renderingMode(.template) }
-                    }
-                    .accessibilityIdentifier("print.share")
-                } footer: { Text("AirDrop to a Mac, save to Files, or open in a slicer or printer app on this iPad.") }
-                // Below the export choices, so they stay in view; scroll for the filament and parts.
-                EstimateSection(session: session, parts: parts)
+            } footer: {
+                Text(format == .threeMF ? "3MF is ready to print: each part keeps its Model Tree name and sits on your plate." :
+                        "STL is one mesh of all the parts in millimeters, as modeled, for any slicer or mesh tool.")
             }
-            .navigationTitle("Export")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { session.printSheet = nil } } }
-            .sheet(isPresented: $choosingFolder) {
-                FolderPicker { url in session.rememberPrintFolder(url) }.ignoresSafeArea()
+            if format == .threeMF {
+                Section {
+                    Picker("Placement", selection: $session.printLayout.placement) {
+                        ForEach(PrintLayout.Placement.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented).accessibilityIdentifier("print.placement")
+                    Picker("Plate", selection: Binding(get: { session.printLayout.bed }, set: { session.printLayout.bed = $0 })) {
+                        ForEach(PrintLayout.beds, id: \.title) { Text($0.title).tag($0.size) }
+                        if !PrintLayout.beds.contains(where: { $0.size == session.printLayout.bed }) {
+                            Text(session.printLayout.bedTitle).tag(session.printLayout.bed)
+                        }
+                    }
+                    .accessibilityIdentifier("print.bed")
+                    if !session.printFits(parts) {
+                        Text("These parts do not all fit on one plate; your slicer will ask to arrange them.")
+                            .font(.footnote).foregroundStyle(Color("ss-coral"))
+                    }
+                } header: { Text("Plate") } footer: {
+                    Text(session.printLayout.placement == .arranged ? "Parts are laid side by side, each resting on the plate, so a lid and its box print together. Embedded text stays in its letters." :
+                            "Parts keep their places in the model, lifted onto the middle of the plate.")
+                }
             }
+            Section {
+                LabeledContent("Folder", value: folder ?? "None yet")
+                    .accessibilityIdentifier("print.folder")
+                Button(folder == nil ? "Choose Folder…" : "Change Folder…", action: chooseFolder)
+                    .accessibilityIdentifier("print.chooseFolder")
+            } header: { Text("Save to Folder") } footer: {
+                Text("Each save replaces the last copy in this folder, so a slicer that opens it, such as one on your Mac through iCloud Drive, always has the newest.")
+            }
+            EstimateSection(session: session, parts: parts)
         }
-        .tint(Color("ss-violet"))
+        .scrollContentBackground(.hidden).background(Color("ss-canvas"))
+        .navigationTitle("Export Options").navigationBarTitleDisplayMode(.inline)
     }
 }
 

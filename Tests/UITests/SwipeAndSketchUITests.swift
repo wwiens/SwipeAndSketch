@@ -579,26 +579,115 @@ import XCTest
 
         app.buttons["Project menu"].tap()
         app.buttons["project.export"].tap()
+        // Quick by default: what goes out, then Export and Save to Folder; the settings are in Options.
+        let options = app.buttons["export.options"]
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["print.share"].exists)
+        XCTAssertTrue(app.buttons["print.saveToFolder"].exists)
+        XCTAssertFalse(app.segmentedControls["export.format"].exists, "Format is in Options")
+        attach("Export sheet")
+        options.tap()
         let format = app.segmentedControls["export.format"]
         XCTAssertTrue(format.waitForExistence(timeout: 5))
         format.buttons["3MF"].tap()
-        XCTAssertTrue(app.buttons["print.bed"].waitForExistence(timeout: 5), "3MF has plate options")
-        // The sheet scrolls: the estimate sits below Share.
-        let sheet = app.collectionViews.firstMatch
-        for _ in 0..<3 where !app.buttons["print.share"].exists { sheet.swipeUp() }
-        XCTAssertTrue(app.buttons["print.share"].exists)
-        XCTAssertTrue(app.buttons["print.chooseFolder"].exists)
-        attach("Export sheet, 3MF")
-        for _ in 0..<3 where !format.isHittable { sheet.swipeDown() }
+        XCTAssertTrue(app.buttons["print.bed"].waitForExistence(timeout: 5), "3MF has a plate")
+        attach("Export options, 3MF")
         format.buttons["STL"].tap()
         XCTAssertFalse(app.buttons["print.bed"].waitForExistence(timeout: 2), "STL is exported as modeled")
-        for _ in 0..<3 where !app.buttons["print.share"].exists { sheet.swipeUp() }
-        XCTAssertTrue(app.buttons["print.share"].exists)
-        attach("Export sheet, STL")
-        for _ in 0..<3 where !format.isHittable { sheet.swipeDown() }
+        attach("Export options, STL")
+        app.buttons["export.optionsDone"].tap()
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        XCTAssertTrue(options.label.contains(".stl"), options.label)
+        XCTAssertTrue(app.buttons["print.share"].label.contains("STL"), app.buttons["print.share"].label)
+        options.tap()
+        XCTAssertTrue(format.waitForExistence(timeout: 5))
         format.buttons["3MF"].tap()
+        app.buttons["export.optionsDone"].tap()
+        XCTAssertTrue(options.waitForExistence(timeout: 5))
         app.buttons["Cancel"].tap()
-        XCTAssertFalse(format.waitForExistence(timeout: 2))
+        XCTAssertFalse(options.waitForExistence(timeout: 2))
+    }
+
+    /// The Text bar's Raised | Sunk | Embedded switch and the inlay's color fit beside the text field,
+    /// whichever way the iPad is held.
+    func testSaveToFolderConfirmsInTheExportSheet() {
+        continueAfterFailure = false
+        let app = app(arguments: ["--ui-testing-solid", "--ui-testing-print-folder"])
+        XCTAssertTrue(app.staticTexts["project.title"].waitForExistence(timeout: 20))
+        app.buttons["Project menu"].tap()
+        app.buttons["project.export"].tap()
+        let save = app.buttons["print.saveToFolder"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(save.label.contains("“Prints”"), save.label)
+        save.tap()
+        // The sheet stays open and says where the file went; Cancel becomes Done.
+        let saved = NSPredicate(format: "value == %@", "Saved")
+        expectation(for: saved, evaluatedWith: save)
+        waitForExpectations(timeout: 10)
+        XCTAssertTrue(save.waitForExistence(timeout: 2))
+        let close = app.buttons["export.close"]
+        XCTAssertEqual(close.label, "Done")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "Saved to Folder"; shot.lifetime = .keepAlways; add(shot)
+        close.tap()
+        XCTAssertFalse(save.waitForExistence(timeout: 2))
+    }
+
+    func testEmbeddedTextBarFitsAndPicksTheInlayColor() {
+        continueAfterFailure = false
+        let app = app(arguments: ["--ui-testing-solid", "--ui-testing-text-embedded"])
+        func attach(_ name: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        }
+        let style = app.segmentedControls["text.style"]
+        XCTAssertTrue(style.waitForExistence(timeout: 20))
+        XCTAssertTrue(style.buttons["Embedded"].isSelected)
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            let inlay = app.buttons["text.inlayColor"]
+            XCTAssertTrue(inlay.waitForExistence(timeout: 5))
+            XCTAssertTrue(inlay.isHittable && app.buttons["text.placement"].isHittable && app.textFields["text.content"].isHittable, "\(orientation.rawValue)")
+            XCTAssertTrue(app.frame.contains(app.buttons["text.placement"].frame), "The bar stays on screen")
+            attach("Embedded text bar, \(orientation == .portrait ? "portrait" : "landscape")")
+        }
+        app.buttons["text.inlayColor"].tap()
+        app.buttons["text.inlay.red"].tap()
+        XCTAssertEqual(app.buttons["text.inlayColor"].label, "Inlay color, Red")
+        style.buttons["Sunk"].tap()
+        XCTAssertFalse(app.buttons["text.inlayColor"].waitForExistence(timeout: 2), "Only embedded text has an inlay")
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    /// The Text tool's font menu: the suggested fonts, then All Fonts… for every font on the iPad,
+    /// searchable, each face shown in the text being placed.
+    func testTextFontMenuOpensAllFontsAndPicksAnyFont() {
+        continueAfterFailure = false
+        let app = app(arguments: ["--ui-testing-solid", "--ui-testing-text-embedded"])
+        func attach(_ name: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = name; shot.lifetime = .keepAlways; add(shot)
+        }
+        let font = app.buttons["text.font"]
+        XCTAssertTrue(font.waitForExistence(timeout: 20))
+        font.tap()
+        XCTAssertTrue(app.buttons["Futura Bold"].waitForExistence(timeout: 5), "The suggested fonts")
+        attach("Font menu")
+        app.buttons["All Fonts…"].tap()
+        let search = app.searchFields["Search fonts"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["textFonts.face.Helvetica-Bold"].waitForExistence(timeout: 5), "The font in use, its family open")
+        attach("All Fonts")
+        search.tap()
+        search.typeText("Baskerville")
+        let face = app.buttons["textFonts.face.Baskerville-SemiBoldItalic"]
+        XCTAssertTrue(face.waitForExistence(timeout: 5))
+        attach("All Fonts, searching")
+        face.tap()
+        XCTAssertFalse(search.waitForExistence(timeout: 2), "Choosing a face closes the sheet")
+        XCTAssertEqual(font.label, "Baskerville SemiBold Italic")
+        XCTAssertTrue(app.buttons["text.confirm"].waitForExistence(timeout: 5))
+        attach("Text in Baskerville")
+        font.tap()
+        XCTAssertTrue(app.buttons["Baskerville SemiBold Italic (in use)"].waitForExistence(timeout: 5), "The font in use is listed in the menu")
+        attach("Font menu, font in use")
     }
 
     func testExportEstimatesFilamentAndListsParts() {
@@ -610,12 +699,17 @@ import XCTest
         }
         app.buttons["Project menu"].tap()
         app.buttons["project.export"].tap()
-        // The estimate is at the foot of the sheet, under the export choices.
-        XCTAssertTrue(app.segmentedControls["export.format"].waitForExistence(timeout: 5))
+        // The card gives the weight; Options has the figures, parts list, and filament settings.
+        let summary = app.buttons["export.options"]
+        XCTAssertTrue(summary.waitForExistence(timeout: 5))
+        XCTAssertTrue(summary.label.contains(" g of filament"), summary.label)
+        summary.tap()
+        // The estimate is the last section of Options, built as it scrolls into view.
         let filament = app.descendants(matching: .any)["export.estimate.filament"]
-        for _ in 0..<4 where !(filament.exists && filament.isHittable) { app.collectionViews.firstMatch.swipeUp() }
+        let cost = app.descendants(matching: .any)["export.estimate.cost"]
+        for _ in 0..<3 where !cost.waitForExistence(timeout: 2) { app.swipeUp() }
         XCTAssertTrue(filament.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.descendants(matching: .any)["export.estimate.cost"].exists)
+        XCTAssertTrue(cost.exists)
         let before = filament.label
         XCTAssertTrue(before.contains(" g · ") && before.hasSuffix(" m"), before)
         attach("Export sheet with estimate")
@@ -699,7 +793,7 @@ import XCTest
         XCTAssertTrue(search.waitForExistence(timeout: 5))
         search.tap()
         search.typeText("slicer")
-        XCTAssertTrue(app.staticTexts["Send to Slicer"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Save to Folder"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["How Swipe & Sketch works"].exists, "Searching shows only the topics found")
         XCTAssertFalse(app.staticTexts["Pencil"].exists)
         app.buttons["guide.done"].tap()
@@ -770,6 +864,78 @@ import XCTest
         app.launch()
         return app
     }
+    /// A screenshot tour of every dialog, sheet, panel, and menu in a real project (opened from Home,
+    /// as the app does), for checking their colors with the device in Light and in Dark Mode.
+    /// Run it once in each appearance; it only fails if the project doesn't open.
+    func testDialogColorTour() {
+        continueAfterFailure = true
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing-documents", "--reset-document-tests"]
+        app.launch()
+        let style = UITraitCollection.current.userInterfaceStyle == .dark ? "dark" : "light"
+        func shot(_ name: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "\(style) \(name)"; shot.lifetime = .keepAlways; add(shot)
+        }
+        func tap(_ id: String, wait: TimeInterval = 5) -> Bool {
+            let button = app.buttons[id]
+            guard button.waitForExistence(timeout: wait), button.isHittable else { return false }
+            button.tap(); return true
+        }
+        /// Closes whatever is up: its own button, Done, or Cancel.
+        func close(_ ids: [String]) {
+            for id in ids + ["Done", "Cancel"] where tap(id, wait: 1) { sleep(1); return }
+        }
+        func menu(_ id: String) -> Bool { tap("Project menu", wait: 10) && tap(id) }
+        let title = app.staticTexts["project.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 30), "The project opens")
+        sleep(1); shot("01 Editor")
+
+        if tap("Project menu") { sleep(1); shot("02 Project menu"); app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.75)).tap() }
+        if menu("project.import") { sleep(1); shot("03 Import"); close(["import.cancel"]) }
+        if menu("project.export") {
+            sleep(1); shot("04 Export")
+            if tap("export.options") { sleep(1); shot("05 Export options"); _ = tap("export.optionsDone") }
+            close([])
+        }
+        if menu("project.settings") {
+            sleep(1); shot("06 Settings")
+            if tap("settings.provider.claude") { sleep(1); shot("07 Settings, Claude"); app.navigationBars.buttons.element(boundBy: 0).tap() }
+            close(["settings.done"])
+        }
+        if menu("project.purchases") { sleep(2); shot("08 Purchases"); close(["purchase.done"]) }
+        if menu("project.about") { sleep(1); shot("09 About"); close([]) }
+        if menu("project.notes") { sleep(1); shot("10 Notes"); close(["notes.close"]) }
+        if tap("items.toggle") {
+            sleep(1); shot("11 Model Tree")
+            let row = app.buttons["item.Body 01"]
+            if row.waitForExistence(timeout: 3) {
+                row.press(forDuration: 1.2); sleep(1); shot("12 Model Tree row menu")
+                if tap("Rename", wait: 2) { sleep(1); shot("13 Rename alert"); close([]) } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.9)).tap() }
+            }
+            _ = tap("items.toggle")
+        }
+        if tap("assistant.toggle") { sleep(1); shot("14 Assistant"); close(["assistant.close"]) }
+        if tap("hint.help") {
+            sleep(1); shot("15 Help card")
+            if tap("hint.controls", wait: 2) { sleep(1); shot("16 Controls guide"); close(["guide.done"]) }
+            close(["help.close"])
+        }
+        if tap("dimension.width", wait: 2) { sleep(1); shot("17 Keypad"); close(["keypad.cancel"]) }
+        for group in ["tool.create", "tool.edges", "tool.planes"] where tap(group, wait: 2) {
+            sleep(1); shot("18 Dock group \(group)"); _ = tap(group, wait: 1)
+        }
+        if menu("project.new") { sleep(2); shot("19 New Project"); close(["templates.cancel"]) }
+        if menu("project.saveAs") { sleep(2); shot("20 Save As (Files)"); close([]) }
+
+        if tap("project.home") {
+            sleep(2); shot("21 Home")
+            if tap("home.settings") { sleep(1); shot("22 Home Settings"); close(["settings.done"]) }
+            if tap("home.about") { sleep(1); shot("23 Home About"); close([]) }
+            if tap("home.blank") { sleep(2); shot("24 Home New Project"); close(["templates.cancel"]) }
+            if tap("home.browse") { sleep(2); shot("25 Home Browse (Files)"); close([]) }
+        }
+    }
+
     func testFilesSaveAsCreatesIndependentCopyAndBrowserCreatesNamedProject() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft
@@ -1038,18 +1204,26 @@ import XCTest
             ("fit", ["peg", "thread", "screwLid", "fitTest"])
         ]
         for (group, tools) in groups {
+            let resting = hub.frame
             app.buttons["tool.\(group)"].tap()
             for tool in tools { XCTAssertTrue(app.buttons["tool.\(tool)"].isHittable, tool) }
-            XCTAssertTrue(app.frame.insetBy(dx: 1, dy: 1).contains(wheel.frame), "Every expanded ring stays on screen")
+            XCTAssertEqual(hub.frame.midX, resting.midX, accuracy: 1, "Opening a group leaves the wheel where it is")
+            XCTAssertEqual(hub.frame.midY, resting.midY, accuracy: 1, "Opening a group leaves the wheel where it is")
             for tool in tools {
-                XCTAssertTrue(wheel.frame.contains(app.buttons["tool.\(tool)"].frame), "Caption inside menu: " + tool)
+                let caption = app.buttons["tool.\(tool)"].frame
+                XCTAssertTrue(wheel.frame.contains(caption), "Caption inside menu: " + tool)
+                XCTAssertTrue(app.frame.insetBy(dx: 1, dy: 1).contains(caption), "Every tool's arc stays on screen: " + tool)
             }
             let captions = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             captions.name = "Radial captions, " + group; captions.lifetime = .keepAlways; add(captions)
         }
         app.buttons["tool.create"].tap(); app.buttons["tool.primitives"].tap()
         for tool in ["box", "cylinder", "sphere", "torus"] { XCTAssertTrue(app.buttons["tool.\(tool)"].isHittable) }
-        XCTAssertEqual(wheel.frame.width, 552, accuracy: 2, "Three compact concentric rings on the large iPad")
+        for tool in ["box", "cylinder", "sphere", "torus"] {
+            let caption = app.buttons["tool.\(tool)"].frame
+            XCTAssertGreaterThan(hypot(caption.midX - hub.frame.midX, caption.midY - hub.frame.midY), 220,
+                                 "Primitives open on a third ring on the large iPad: " + tool)
+        }
         XCTAssertFalse(app.staticTexts["Drag to move"].exists)
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = "Radial toolbar with three rings"; shot.lifetime = .keepAlways; add(shot)
@@ -1057,9 +1231,14 @@ import XCTest
         XCTAssertTrue(app.buttons["tool.box"].waitForNonExistence(timeout: 5), "A center tap still goes back after dragging")
         app.buttons["tool.primitives"].tap()
         app.buttons["tool.box"].tap()
+        XCTAssertTrue(app.buttons["tool.box"].waitForNonExistence(timeout: 5), "Choosing a tool folds the wheel back to its first ring")
+        XCTAssertTrue(app.buttons["tool.create"].isSelected, "Create marks the tool in use")
+        app.buttons["tool.create"].tap(); app.buttons["tool.primitives"].tap()
         XCTAssertTrue(app.buttons["tool.box"].isSelected, "Box waits for Pencil placement on the canvas")
         app.buttons["tool.box"].tap()
+        app.buttons["tool.create"].tap(); app.buttons["tool.primitives"].tap()
         XCTAssertFalse(app.buttons["tool.box"].isSelected)
+        hub.tap(); hub.tap()
         app.buttons["tool.transform"].tap(); app.buttons["tool.mirror"].tap()
         XCTAssertTrue(app.buttons["mirror.cancel"].waitForExistence(timeout: 5))
         XCTAssertFalse(wheel.exists, "Operation controls remain usable during setup")
@@ -1070,7 +1249,11 @@ import XCTest
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.22)).tap()
         XCTAssertTrue(wheel.exists)
         app.buttons["tool.sketch"].tap()
-        for tool in ["line", "rectangle", "curves", "modify", "dimension", "project"] { XCTAssertTrue(app.buttons["tool.\(tool)"].isHittable) }
+        for tool in ["line", "rectangle", "curves", "faceFeatures", "modify", "dimension", "project"] { XCTAssertTrue(app.buttons["tool.\(tool)"].isHittable) }
+        XCTAssertEqual(app.buttons["tool.faceFeatures"].value as? String, "Needs a face", "Off a face, Features is dimmed and says why")
+        app.buttons["tool.faceFeatures"].tap(); app.buttons["tool.hole"].tap()
+        XCTAssertTrue(app.staticTexts["hint.text"].label.hasPrefix("Holes, pegs, and text go on a solid's face"))
+        XCTAssertTrue(app.buttons["tool.hole"].waitForNonExistence(timeout: 5))
         app.buttons["tool.rectangle"].tap()
         app.buttons["tool.rectangle"].tap()
         XCTAssertEqual(app.buttons["tool.rectangle"].value as? String, "Center")
@@ -1083,8 +1266,10 @@ import XCTest
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(hub.waitForExistence(timeout: 5))
         app.buttons["tool.create"].tap(); app.buttons["tool.primitives"].tap()
-        XCTAssertTrue(app.frame.contains(wheel.frame))
-        XCTAssertTrue(app.buttons["tool.torus"].isHittable)
+        for tool in ["box", "cylinder", "sphere", "torus"] {
+            XCTAssertTrue(app.buttons["tool.\(tool)"].isHittable, tool)
+            XCTAssertTrue(app.frame.contains(app.buttons["tool.\(tool)"].frame), "Primitives open on screen in portrait: " + tool)
+        }
         let portrait = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         portrait.name = "Radial toolbar in portrait"; portrait.lifetime = .keepAlways; add(portrait)
     }

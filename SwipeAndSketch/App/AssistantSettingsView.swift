@@ -44,7 +44,7 @@ struct AssistantSettingsView: View {
                     if TouchHighlighter.isAvailable {
                         Toggle("Show Touches", isOn: $showTouches)
                             .accessibilityIdentifier("settings.showTouches")
-                        Text("Shows a circle where fingers touch and a ring at the Apple Pencil tip, so taps and drags can be seen in screen recordings.")
+                        Text("Shows a circle where fingers touch and a drawn Apple Pencil, leaning the way you hold yours, where the Pencil touches, so taps and drags can be followed in screen recordings.")
                             .font(.footnote).foregroundStyle(Color("ss-muted"))
                     }
                 }

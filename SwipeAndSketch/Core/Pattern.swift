@@ -148,7 +148,7 @@ enum Patterning {
                 guard let plane = result.sketches[index].plane.transformed(by: placement) else { return nil }
                 let sketchID = UUID()
                 let ids = Dictionary(uniqueKeysWithValues: shapes.map { ($0.id, UUID()) })
-                copies.append(Sketch(id: sketchID, plane: plane, group: result.sketches[index].group, dimensions: result.sketches[index].dimensions(copiedWith: ids)))
+                copies.append(Sketch(id: sketchID, plane: plane, group: result.sketches[index].group, dimensions: result.sketches[index].dimensions(copiedWith: ids), text: result.sketches[index].text))
                 result.shapes += shapes.map { shape in
                     var copy = shape
                     copy.id = ids[shape.id]!

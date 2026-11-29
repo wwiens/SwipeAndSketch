@@ -2,7 +2,7 @@ import XCTest
 import simd
 @testable import SwipeAndSketch
 
-/// Export (3MF or STL) and Send to Slicer through the session.
+/// Export (3MF or STL) and Save to Folder through the session.
 @MainActor final class PrintExportToolTests: CanvasTestCase {
 
     /// App preferences these tests change, put back afterwards (hosted tests share the app's settings).
@@ -55,11 +55,15 @@ import simd
         XCTAssertEqual(session.printFolderName, folder.lastPathComponent)
         session.printSheet = .export
         session.sendToPrinter(.visible, toFolder: true)
-        XCTAssertNil(session.printSheet, "The sheet closes")
+        XCTAssertEqual(session.printSheet, .export, "The sheet stays open while saving")
+        XCTAssertEqual(session.printExportState, .working(toFolder: true), "Its row shows a spinner")
         try await settled(session)
         let file = folder.appendingPathComponent("Untitled Project.3mf")
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
-        XCTAssertEqual(session.status, "Sent Untitled Project.3mf to \(folder.lastPathComponent)")
+        XCTAssertEqual(session.status, "Saved Untitled Project.3mf to \(folder.lastPathComponent)")
+        guard case .saved(let fileName, let folderName, _) = session.printExportState else { return XCTFail("The save is confirmed in the sheet") }
+        XCTAssertEqual(fileName, "Untitled Project.3mf")
+        XCTAssertEqual(folderName, folder.lastPathComponent)
         let first = try Data(contentsOf: file)
         session.chooseTool(.fitTest)
         session.sendToPrinter(.visible, toFolder: true)
@@ -88,11 +92,30 @@ import simd
         session.rememberPrintFolder(folder)
         session.printSheet = .export
         session.sendToPrinter(.visible, toFolder: true, format: .stl)
-        XCTAssertNil(session.printSheet, "The sheet closes")
         try await settled(session)
+        XCTAssertEqual(session.printSheet, .export, "The sheet stays open with the confirmation")
         let file = folder.appendingPathComponent("Untitled Project.stl")
-        XCTAssertEqual(session.status, "Sent Untitled Project.stl to \(folder.lastPathComponent)")
+        XCTAssertEqual(session.status, "Saved Untitled Project.stl to \(folder.lastPathComponent)")
         XCTAssertGreaterThan(triangles(try Data(contentsOf: file)), triangles(selected), "All visible solids, more than the one selected")
+    }
+
+    func testExportFromTheOpenSheetSharesFromItAndClosingClearsItsProgress() async throws {
+        let (session, controller) = boxScene()
+        defer { withExtendedLifetime(controller) {} }
+        session.printSheet = .export
+        session.sendToPrinter(.visible, toFolder: false)
+        XCTAssertEqual(session.printSheet, .export, "The sheet stays open while the file is built")
+        XCTAssertEqual(session.printExportState, .working(toFolder: false))
+        XCTAssertTrue(session.isProjectBusy, "A second tap waits")
+        try await settled(session)
+        let url = try XCTUnwrap(session.printShareItem?.url, "Shared from the Export sheet")
+        XCTAssertEqual(url.pathExtension, "3mf")
+        XCTAssertNil(session.exportItem, "Not from the canvas, which cannot present over the sheet")
+        XCTAssertNil(session.printExportState)
+
+        session.printExportState = .saved(fileName: "a.3mf", folder: "Prints", at: Date())
+        session.printSheet = nil
+        XCTAssertNil(session.printExportState, "Closing the sheet clears its confirmation")
     }
 
     func testPartsListAndEstimateFollowTheChosenPartsAndFilament() {

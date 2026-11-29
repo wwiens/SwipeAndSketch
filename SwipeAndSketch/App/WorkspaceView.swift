@@ -40,6 +40,7 @@ struct WorkspaceView: View {
     @AppStorage(WorkspaceMode.tipsDefaultsKey) private var showTips = true
     @State private var configuredUITestPreferences = false
     @State private var showExtrusionOptions = false
+    @State private var showTextFonts = false
     @AppStorage("radialToolbarEnabled") private var radialToolbarEnabled = true
     @AppStorage("radialToolbarX") private var radialToolbarX = -1.0
     @AppStorage("radialToolbarY") private var radialToolbarY = -1.0
@@ -283,6 +284,11 @@ struct WorkspaceView: View {
         .sheet(item: $session.exportItem) { item in ShareSheet(url: item.url).ignoresSafeArea() }
         .sheet(item: $session.printSheet) { mode in PrintSheet(session: session, mode: mode) }
         .sheet(isPresented: $showImport) { ImportSheet(session: session) { showImport = false } }
+        .sheet(isPresented: $showTextFonts) {
+            TextFontBrowser(current: session.textDraft?.font ?? TextFonts.defaultFont, sample: session.textDraft?.text ?? "",
+                            onChoose: { session.setTextFont($0); showTextFonts = false }, onCancel: { showTextFonts = false })
+        }
+        .onChange(of: session.textDraft == nil) { _, gone in if gone { showTextFonts = false } }
         .sheet(item: Binding(get: { session.svgImport }, set: { if $0 == nil { session.cancelSVGImport() } })) { request in
             SVGImportSheet(session: session, request: request).presentationSizing(.page)
         }
@@ -949,16 +955,19 @@ struct WorkspaceView: View {
             AnyView(transformMenu(solid: false))
         }
         if !contents.bodies.isEmpty {
-            stripButton("Export", icon: .export, id: "selection.export") { session.printSheet = .export }
+            stripButton("Export", icon: .export, id: "selection.export") { session.printSheet = .selection }
         }
     }
 
     @ViewBuilder private func sketchActions(_ sketch: Sketch) -> some View {
         stripLabel(session.sketchName(of: sketch.id) ?? "Sketch", id: "selection.sketchName")
         if session.canExtrude {
-            // Every region of the sketch at once.
+            // Every region of the sketch at once (a text sketch's letters).
             stripButton("Extrude", icon: .extrude, id: "selection.extrude") { session.beginExtrusion() }
             stripButton("Revolve", icon: .revolve, id: "selection.revolve") { session.beginRevolve() }
+        }
+        if session.canEditTextSketch(sketch.id) {
+            stripButton("Edit Text", icon: .text, id: "selection.editText") { session.editTextSketch(sketch.id) }
         }
         AnyView(transformMenu(solid: false))
     }
@@ -989,7 +998,7 @@ struct WorkspaceView: View {
             }
         } label: { StripLabel(title: "Color", icon: .color, showsMenu: true) }
             .accessibilityLabel("Color").accessibilityIdentifier("selection.color")
-        stripButton("Export", icon: .export, id: "selection.export") { session.printSheet = .export }
+        stripButton("Export", icon: .export, id: "selection.export") { session.printSheet = .selection }
     }
 
     /// Several edges of one solid picked together: Fillet and Chamfer take them all.
@@ -1823,6 +1832,72 @@ struct WorkspaceView: View {
         .accessibilityIdentifier("hole.size")
     }
 
+    /// The Text tool's Placement menu (November 27, 2026): the anchor, the point of the text that
+    /// stays put, snaps, and is measured from; and its turn.
+    private func textPlacementMenu(_ draft: TextDraft) -> some View {
+        Menu {
+            Section("Anchor Across") {
+                ForEach(TextAnchor.Horizontal.allCases, id: \.self) { side in
+                    Button(side == draft.anchor.horizontal ? "\(side.title) (in use)" : side.title) {
+                        session.setTextAnchor(TextAnchor(horizontal: side, vertical: draft.anchor.vertical))
+                    }
+                    .accessibilityIdentifier("text.anchor.\(side.rawValue)")
+                }
+            }
+            Section("Anchor Up and Down") {
+                ForEach(TextAnchor.Vertical.allCases, id: \.self) { side in
+                    Button(side == draft.anchor.vertical ? "\(side.title) (in use)" : side.title) {
+                        session.setTextAnchor(TextAnchor(horizontal: draft.anchor.horizontal, vertical: side))
+                    }
+                    .accessibilityIdentifier("text.anchor.\(side.rawValue)")
+                }
+            }
+            Section("Turn") {
+                Button("Rotate 90°") { session.rotateText() }.accessibilityIdentifier("text.rotate")
+                Button("Parallel to an Edge") { session.beginTextEdgePick() }.accessibilityIdentifier("text.parallel")
+                if draft.angle != 0 { Button("Level (0°)") { session.setTextAngle(0) }.accessibilityIdentifier("text.level") }
+            }
+        } label: {
+            Text("Placement").font(.system(size: 15, weight: .medium)).padding(.horizontal, 6)
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("Placement, anchor \(draft.anchor.title)")
+        .accessibilityIdentifier("text.placement")
+    }
+
+    /// The Text tool's font menu (November 24, 2026): All Fonts… for every font on the iPad, the font
+    /// in use and those used lately from All Fonts, then the suggested fonts.
+    private func textFontMenu(_ draft: TextDraft) -> some View {
+        let suggested = Set(TextFonts.choices.map(\.name))
+        var others: [String] = []
+        for name in [draft.font] + session.recentTextFonts where !suggested.contains(name) && !others.contains(name) {
+            if name == draft.font || TextFonts.isInstalled(name) { others.append(name) }
+        }
+        return Menu {
+            // All Fonts… first: the menu can be taller than the room above the bar.
+            Section {
+                Button("All Fonts…") { showTextFonts = true }.accessibilityIdentifier("text.allFonts")
+            }
+            if !others.isEmpty {
+                Section("Recent") {
+                    ForEach(others, id: \.self) { name in
+                        Button(name == draft.font ? "\(TextFonts.title(for: name)) (in use)" : TextFonts.title(for: name)) { session.setTextFont(name) }
+                    }
+                }
+            }
+            Section("Suggested") {
+                ForEach(TextFonts.available, id: \.name) { font in
+                    Button(font.name == draft.font ? "\(font.title) (in use)" : font.title) { session.setTextFont(font.name) }
+                }
+            }
+        } label: {
+            Text(TextFonts.title(for: draft.font)).font(.system(size: 15, weight: .medium)).padding(.horizontal, 6).lineLimit(1)
+                .frame(maxWidth: 200)
+        }
+        .menuOrder(.fixed)  // as listed, though the menu opens upward from the bar
+        .accessibilityIdentifier("text.font")
+    }
+
     /// An operation's own controls, in place of the dock (part 4 of 4: split so no one SwiftUI type nests too deep).
     @ViewBuilder private var operationControlsD: some View {
         if let draft = session.textDraft {
@@ -1831,21 +1906,34 @@ struct WorkspaceView: View {
                     TextField("Text", text: Binding(get: { draft.text }, set: { session.setText($0) }))
                         .font(.system(size: 16)).textFieldStyle(.roundedBorder).frame(width: 200)
                         .autocorrectionDisabled().accessibilityIdentifier("text.content")
-                    Menu {
-                        ForEach(TextFonts.available, id: \.name) { font in
-                            Button(font.name == draft.font ? "\(font.title) (in use)" : font.title) { session.setTextFont(font.name) }
+                    textFontMenu(draft)
+                    // Text made before November 27, 2026 is a step of its solid: raised, sunk, or embedded.
+                    // A text sketch is extruded afterwards instead.
+                    if !draft.makesSketch {
+                        Picker("Style", selection: Binding(get: { draft.style }, set: { session.setTextStyle($0) })) {
+                            ForEach(TextStyle.allCases, id: \.self) { Text($0.title).tag($0) }
                         }
-                    } label: {
-                        Text(TextFonts.title(for: draft.font)).font(.system(size: 15, weight: .medium)).padding(.horizontal, 6).lineLimit(1)
+                        .pickerStyle(.segmented).frame(width: 240).accessibilityIdentifier("text.style")
                     }
-                    .accessibilityIdentifier("text.font")
-                    Picker("Style", selection: Binding(get: { draft.depth > 0 }, set: { session.setTextRaised($0) })) {
-                        Text("Raised").tag(true)
-                        Text("Sunk").tag(false)
+                    // Embedded: the color of the inlay solid that fills the letters.
+                    if draft.embedded && !draft.makesSketch {
+                        Menu {
+                            ForEach(BodyColor.allCases, id: \.self) { color in
+                                Button { session.setTextInlayColor(color) } label: {
+                                    Label { Text(color == draft.inlayColor ? "\(color.title) (in use)" : color.title) } icon: { Image(uiImage: Self.swatch(color)) }
+                                }
+                                .accessibilityIdentifier("text.inlay.\(color.rawValue)")
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(uiImage: Self.swatch(draft.inlayColor))
+                                Text("Inlay").font(.system(size: 15, weight: .medium))
+                            }
+                            .padding(.horizontal, 6)
+                        }
+                        .accessibilityLabel("Inlay color, \(draft.inlayColor.title)").accessibilityIdentifier("text.inlayColor")
                     }
-                    .pickerStyle(.segmented).frame(width: 150).accessibilityIdentifier("text.style")
-                    Button { session.rotateText() } label: { Text("Rotate 90°").font(.system(size: 15, weight: .medium)) }
-                        .accessibilityIdentifier("text.rotate")
+                    textPlacementMenu(draft)
                     if session.isBuildingText { ProgressView().controlSize(.small).padding(.trailing, 4) }
                 }
                 .padding(6).background(white.opacity(0.94), in: RoundedRectangle(cornerRadius: 10))
@@ -1926,12 +2014,17 @@ struct WorkspaceView: View {
                 squareButton(.help, label: "Controls") { session.showHelp = true }
                 if radialToolbarEnabled {
                     Button(action: toggleRadialToolbar) {
-                        BrandTile(icon: .more, selected: radialVisible)
+                        // The wheel's own S, so it does not look like the project menu's •••.
+                        SSIconGlyph(icon: .brand, color: radialVisible ? Color("ss-paper") : ink)
+                            .opacity(radialAllowed ? 1 : 0.32)
+                            .frame(width: 43, height: 43)
+                            .background((radialVisible ? violet : Color("ss-neutral")).opacity(radialAllowed ? 1 : 0.45),
+                                        in: RoundedRectangle(cornerRadius: 12))
                     }
                     .frame(minWidth: 48, minHeight: 48)
                     .buttonStyle(.plain).disabled(!radialAllowed)
                     .allowsHitTesting(!session.isPencilDown)
-                    // Help calls it the Tools icon.
+                    // Help calls it the Tools button.
                     .accessibilityLabel("Tools").accessibilityValue(radialVisible ? "Shown" : "Hidden")
                     .accessibilityIdentifier("radial.toggle")
                 }
@@ -2403,10 +2496,16 @@ struct WorkspaceView: View {
 }
 
 /// The system share sheet for an exported file: AirDrop, Save to Files, and slicer apps.
-private struct ShareSheet: UIViewControllerRepresentable {
+struct ShareSheet: UIViewControllerRepresentable {
     var url: URL
+    /// Called when the sheet closes: true when the file was shared, saved, or opened in an app.
+    var finished: ((Bool) -> Void)? = nil
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        if let finished {
+            controller.completionWithItemsHandler = { _, completed, _, _ in finished(completed) }
+        }
+        return controller
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

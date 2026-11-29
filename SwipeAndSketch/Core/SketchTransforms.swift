@@ -56,7 +56,7 @@ extension Workspace {
         if copy {
             movedID = UUID()
             let ids = Dictionary(uniqueKeysWithValues: shapes(in: id).map { ($0.id, UUID()) })
-            result.sketches.insert(Sketch(id: movedID, plane: plane, group: sketches[index].group, dimensions: sketches[index].dimensions(copiedWith: ids)), at: index + 1)
+            result.sketches.insert(Sketch(id: movedID, plane: plane, group: sketches[index].group, dimensions: sketches[index].dimensions(copiedWith: ids), text: sketches[index].text), at: index + 1)
             result.shapes += shapes(in: id).map { shape in
                 var duplicate = shape
                 duplicate.id = ids[shape.id]!

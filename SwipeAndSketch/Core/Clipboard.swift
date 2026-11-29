@@ -58,7 +58,7 @@ extension Workspace {
             let id = UUID()
             let ids = Dictionary(uniqueKeysWithValues: item.shapes.map { ($0.id, UUID()) })
             var sketch = Sketch(id: id, plane: item.sketch.plane, name: item.sketch.name, group: item.sketch.group,
-                                dimensions: item.sketch.dimensions(copiedWith: ids, keepingFixed: true))
+                                dimensions: item.sketch.dimensions(copiedWith: ids, keepingFixed: true), text: item.sketch.text)
             // Pasted in place, it still lies on the face it was drawn on.
             sketch.faceEdges = item.sketch.faceEdges
             result.sketches.append(sketch)
