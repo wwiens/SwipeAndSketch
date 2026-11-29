@@ -1947,8 +1947,17 @@ import XCTest
         // Units is in Settings (November 13, 2026; it left the project menu) and changes the open project.
         func chooseUnits(_ units: String) {
             app.buttons["Project menu"].tap(); app.buttons["project.settings"].tap()
-            XCTAssertTrue(app.buttons["settings.units"].waitForExistence(timeout: 5))
-            app.buttons["settings.units"].tap()
+            // The Workspace section above pushes Units below the Settings popover's visible part. A full swipe
+            // scrolls right past it, so drag a third of the list at a time until it is on screen.
+            let picker = app.buttons["settings.units"]
+            XCTAssertTrue(app.buttons["settings.done"].waitForExistence(timeout: 5))
+            let list = app.collectionViews.firstMatch
+            for _ in 0..<8 where !(picker.exists && picker.isHittable) {
+                list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+                    .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45)))
+            }
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            picker.tap()
             app.buttons[units].tap()
             app.buttons["settings.done"].tap()
         }
