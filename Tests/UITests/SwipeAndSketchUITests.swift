@@ -1844,6 +1844,10 @@ import XCTest
         defer {
             if app.buttons["settings.claude.remove"].exists { app.buttons["settings.claude.remove"].tap() }
             if app.navigationBars.buttons["Settings"].exists { app.navigationBars.buttons["Settings"].tap() }
+            if app.buttons["settings.assistant.model"].waitForExistence(timeout: 2) {
+                app.buttons["settings.assistant.model"].tap()
+                if app.buttons["Automatic (Apple)"].exists { app.buttons["Automatic (Apple)"].tap() }
+            }
         }
         app.secureTextFields["settings.claude.key"].tap()
         app.secureTextFields["settings.claude.key"].typeText("test-ui-credential-not-a-real-key")
@@ -1863,6 +1867,34 @@ import XCTest
         XCTAssertTrue(app.buttons["settings.claude.remove"].waitForExistence(timeout: 5))
         app.buttons["settings.claude.remove"].tap()
         XCTAssertEqual(app.staticTexts["settings.claude.status"].label, "No API key is saved.")
+    }
+
+    /// The model guide shows itself the first time the panel opens, and again from the model menu.
+    func testModelGuideShowsOnFirstOpenAndFromTheModelMenu() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        // The argument domain makes this run a first open whatever earlier runs stored.
+        app.launchArguments = ["--ui-testing", "--ui-testing-solid", "--ui-testing-model-guide", "-assistant.modelGuideShown", "NO"]
+        app.launch()
+        let toggle = app.buttons["assistant.toggle"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 20))
+        toggle.tap()
+        let done = app.buttons["assistant.modelGuide.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "the guide shows itself on the first open")
+        for choice in ["automatic", "cloud", "onDevice", "claude"] {
+            XCTAssertTrue(app.buttons["assistant.modelGuide.\(choice)"].exists, "the guide lists \(choice)")
+        }
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = "Which Model Should I Use?"; attachment.lifetime = .keepAlways; add(attachment)
+        done.tap()
+        XCTAssertFalse(done.waitForExistence(timeout: 1))
+        app.buttons["assistant.model"].tap()
+        // Menu items are found by their title, like "Automatic (Apple)" in the Claude settings test.
+        let open = app.buttons["Which Model Should I Use?"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 5), "the model menu opens the guide")
+        done.tap()
     }
 
     /// The assistant panel opens from the right rail; a request's changes preview with Keep and
