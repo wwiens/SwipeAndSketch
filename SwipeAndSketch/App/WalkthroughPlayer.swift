@@ -72,7 +72,8 @@ struct WalkthroughPlayer: UIViewRepresentable {
         let playback: WalkthroughPlayback
         weak var web: WKWebView?
         fileprivate var timeout: Task<Void, Never>?
-        private let readyTimeout: Duration
+        /// Applies to the next navigation; tests shorten it once WebKit's content process is running.
+        var readyTimeout: Duration
         private var loaded: (url: URL, attempt: Int)?
         private var ready = false
         private var acceptingEvents = false

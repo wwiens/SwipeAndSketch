@@ -200,16 +200,20 @@ import WebKit
     }
 
     func testPlayerNavigationStartsANewReadyDeadlineAndCanRetryAfterFailure() async throws {
-        let (coordinator, web, playback, lesson) = try player(timeout: .seconds(1))
+        // The first load includes launching WebKit's content process, which on the simulator can
+        // take longer than a second, so only the navigation under test gets the short deadline.
+        let (coordinator, web, playback, lesson) = try player()
         defer { coordinator.stop(); web.stopLoading() }
         try await waitForPhase(.ready, playback)
         let other = try XCTUnwrap(Walkthroughs.embedURL(
             "/walkthroughs/releases/\(coordinator.release)/player/?lesson=batch-r060&embed=1",
             lesson: "batch-r060", release: coordinator.release))
         // The old page's state must not make the next page ready.
+        coordinator.readyTimeout = .seconds(1)
         coordinator.beginNavigation(to: other)
         _ = try await web.callAsyncJavaScript("post(state);", in: nil, contentWorld: .page)
         try await waitForPhase(.failed, playback)
+        coordinator.readyTimeout = .seconds(10)
         playback.retry()
         coordinator.load(lesson, attempt: playback.attempt)
         try await waitForPhase(.ready, playback)
