@@ -326,6 +326,29 @@ struct TransformPivot: Equatable, Sendable {
         }
         return (points, lines)
     }
+
+    /// The places on sketch `shapes` a widget center snaps to: line and arc ends, rectangle
+    /// corners, points, and circle, arc, slot-end, and ellipse centers (a circle's axis is its
+    /// plane's normal).
+    static func snaps(of shapes: [SketchShape]) -> [TransformPivot] {
+        var points: [TransformPivot] = []
+        for shape in shapes {
+            let normal = shape.plane.normalAxis
+            switch shape.kind {
+            case .line: points += [shape.start, shape.end].map { TransformPivot(kind: .point, point: shape.plane.point($0)) }
+            case .circle: points.append(TransformPivot(kind: .circleCenter, point: shape.plane.point(shape.start), direction: normal))
+            case .arc:
+                if let center = shape.arcCenter { points.append(TransformPivot(kind: .circleCenter, point: shape.plane.point(center), direction: normal)) }
+                points += [shape.start, shape.end].map { TransformPivot(kind: .point, point: shape.plane.point($0)) }
+            case .rectangle: points += shape.outline.map { TransformPivot(kind: .point, point: shape.plane.point($0)) }
+            case .slot: points += [shape.start, shape.end].map { TransformPivot(kind: .circleCenter, point: shape.plane.point($0), direction: normal) }
+            case .ellipse: points.append(TransformPivot(kind: .circleCenter, point: shape.plane.point(shape.start), direction: normal))
+            case .point: points.append(TransformPivot(kind: .point, point: shape.plane.point(shape.start)))
+            case .curve: break
+            }
+        }
+        return points
+    }
 }
 
 // MARK: Groups as a unit (October 24, 2026)

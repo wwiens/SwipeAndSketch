@@ -438,6 +438,11 @@ final class FilesBrowserController: UIDocumentBrowserViewController {
         session.onOpenProjects = { [weak self] in self?.closeCurrent { _ in } }
         session.onNewProject = { [weak self] in self?.chooseNewProject() }
         session.onSaveAs = { [weak self] in self?.saveAs() }
+        // Home's card takes each picture saved, not only the one drawn on leaving the project.
+        session.onPictureSaved = { [weak document] in
+            guard let document else { return }
+            RecentProjects.shared.update(document.fileURL, project: document.project)
+        }
         self.activeSession = session
         session.storeCarriedSolidsAsShapes()
         RecentProjects.shared.record(url, project: document.project)

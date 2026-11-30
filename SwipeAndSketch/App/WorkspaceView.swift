@@ -470,7 +470,7 @@ struct WorkspaceView: View {
                 .disabled(!session.hasProjectFile).accessibilityIdentifier("project.new")
             menuButton("Open Project…", icon: .open) { session.onOpenProjects?() }
                 .disabled(!session.hasProjectFile).accessibilityIdentifier("project.open")
-            menuButton("Save", icon: .save) { session.save() }
+            menuButton("Save", icon: .save) { session.save(withThumbnail: true) }
                 .disabled(!session.hasProjectFile || session.isReadOnly).accessibilityIdentifier("project.save")
             menuButton("Save As…", icon: .saveAs) { session.onSaveAs?() }
                 .disabled(!session.hasProjectFile).accessibilityIdentifier("project.saveAs")
@@ -909,7 +909,7 @@ struct WorkspaceView: View {
         stripButton("Shell", icon: .shell, id: "selection.shell") { session.shellSelection() }
         stripButton("Split Body", icon: .split, id: "selection.split") { session.chooseTool(.split) }
         if session.workspace.bodies.count > 1 { AnyView(combineMenu) }
-        AnyView(transformMenu(solid: true))
+        AnyView(transformMenu(align: true))
         if !session.matingChoices.isEmpty { matingMenu }
         if let feature = session.selectedFeature {
             // A separate peg's pin.
@@ -931,10 +931,11 @@ struct WorkspaceView: View {
         .accessibilityLabel("Combine").accessibilityIdentifier("selection.combine")
     }
 
-    /// Align (solids only), Scale, Mirror, and Pattern share one menu, like the dock's Transform group.
-    private func transformMenu(solid: Bool) -> some View {
+    /// Align (solids and sketches, not groups), Scale, Mirror, and Pattern share one menu, like the
+    /// dock's Transform group.
+    private func transformMenu(align: Bool) -> some View {
         Menu {
-            if solid {
+            if align {
                 menuButton("Align", icon: .align) { session.chooseTool(.align) }.accessibilityIdentifier("selection.align")
             }
             menuButton("Scale", icon: .scale) { session.chooseTool(.scale) }.accessibilityIdentifier("selection.scale")
@@ -952,7 +953,7 @@ struct WorkspaceView: View {
         let contents = session.workspace.contents(of: id)
         stripLabel(session.workspace.groupNames[id] ?? "Group", id: "selection.groupName")
         if !(contents.bodies.isEmpty && contents.sketches.isEmpty) {
-            AnyView(transformMenu(solid: false))
+            AnyView(transformMenu(align: false))
         }
         if !contents.bodies.isEmpty {
             stripButton("Export", icon: .export, id: "selection.export") { session.printSheet = .selection }
@@ -969,7 +970,7 @@ struct WorkspaceView: View {
         if session.canEditTextSketch(sketch.id) {
             stripButton("Edit Text", icon: .text, id: "selection.editText") { session.editTextSketch(sketch.id) }
         }
-        AnyView(transformMenu(solid: false))
+        AnyView(transformMenu(align: true))
     }
 
     /// Shapes joined end to end (a double-tapped line): the widget moves them within the sketch;
@@ -988,7 +989,7 @@ struct WorkspaceView: View {
         let ids = session.pickedBodies
         stripLabel(session.pickedSummary, id: "selection.pickedCount")
         AnyView(combineMenu)
-        AnyView(transformMenu(solid: true))
+        AnyView(transformMenu(align: true))
         Menu {
             ForEach(BodyColor.allCases, id: \.self) { color in
                 Button { session.setColor(color, of: ids) } label: {
@@ -1549,9 +1550,9 @@ struct WorkspaceView: View {
         } else if let draft = session.alignDraft {
             VStack(spacing: 8) {
                 HStack(spacing: 7) {
-                    // Three steps: the solids that move, then what on them goes where.
+                    // Three steps: the solids and sketches that move, then what on them goes where.
                     Picker("Pick", selection: Binding(get: { draft.step }, set: { session.chooseAlignStep($0) })) {
-                        Text(draft.bodies.isEmpty ? "Bodies" : "Bodies · \(draft.bodies.count)").tag(AlignDraft.Step.bodies)
+                        Text(draft.isEmpty ? "Objects" : "Objects · \(draft.count)").tag(AlignDraft.Step.bodies)
                         Text("From").tag(AlignDraft.Step.from)
                         Text("To").tag(AlignDraft.Step.to)
                     }

@@ -392,7 +392,7 @@ struct TransformRecord: Equatable {
     var result: Workspace?
     /// What moved: the original, or its copy.
     var resultTarget: TransformTarget?
-    /// The widget center the solid was dragged or turned about, when it had been moved onto the solid.
+    /// The widget center the solid or sketch was dragged or turned about, when it had been placed.
     var pivot: TransformPivot.Kind?
 
     /// The keypad value for this move or turn: a distance, or an angle.
@@ -404,11 +404,18 @@ struct TransformRecord: Equatable {
 }
 
 /// A solid's widget center placed on the solid (or on another solid, a sketch point, or the
-/// origin), and the widget's axes there. It moves with the solid.
+/// origin), or a whole sketch's placed on one of its own points (November 28, 2026), and the
+/// widget's axes there. It moves with the solid or sketch.
 struct PlacedPivot: Equatable {
-    var bodyID: UUID
-    /// The solid as it was when the center was placed; any other change to it lapses the pivot.
-    var body: SolidBody
+    /// The solid, or the sketch and its shapes, as they were when the center was placed; any other
+    /// change to them lapses the pivot.
+    enum Owner: Equatable {
+        case body(SolidBody)
+        case sketch(Sketch, [SketchShape])
+        var id: UUID { switch self { case .body(let body): body.id; case .sketch(let sketch, _): sketch.id } }
+        var selection: ModelSelection { switch self { case .body(let body): .body(body.id); case .sketch(let sketch, _): .sketch(sketch.id) } }
+    }
+    var owner: Owner
     var kind: TransformPivot.Kind
     var center: SIMD3<Double>
     var axes: [SIMD3<Double>]
@@ -591,11 +598,14 @@ struct SubtractDraft: Equatable {
     var clearance: Double?
 }
 
-/// Align in progress: the solids that move, the feature on them
-/// that is aligned (From), the target (To), and the adjustments.
+/// Align in progress: the solids and whole sketches that move (sketches since November 28,
+/// 2026), the feature on them that is aligned (From), the target (To), and the adjustments.
 struct AlignDraft: Equatable {
     enum Step: Equatable { case bodies, from, to }
     var bodies: [UUID] = []
+    var sketches: [UUID] = []
+    var isEmpty: Bool { bodies.isEmpty && sketches.isEmpty }
+    var count: Int { bodies.count + sketches.count }
     var from: AlignFeature?
     var to: AlignFeature?
     var step = Step.bodies
@@ -1154,7 +1164,7 @@ struct DimensionEdit: Identifiable {
         didSet {
             // The assistant hears of the new selection before the extra picks it ends.
             if selection != oldValue { notifySelectionObservers(.selection) }
-            if let pivot = transformPivot, selection != .body(pivot.bodyID) { transformPivot = nil }
+            if let pivot = transformPivot, selection != pivot.owner.selection { transformPivot = nil }
             if selection != oldValue, !extraSelection.isEmpty { extraSelection = [] }
         }
     }
@@ -1299,6 +1309,8 @@ struct DimensionEdit: Identifiable {
     @ObservationIgnored var thumbnailProvider: (() -> Data?)?
     /// The project's picture for the document browser: the whole model from the standard angle.
     @ObservationIgnored var projectThumbnailProvider: (() -> UIImage?)?
+    /// Told after a save that drew the project's picture succeeds, so Home's card can take it.
+    @ObservationIgnored var onPictureSaved: (() -> Void)?
     var canExport: Bool { workspace.bodies.contains { !workspace.isHidden($0) } && !isProjectBusy && !isResizingDimension }
     var dimensionEdit: DimensionEdit?
     var isProjectBusy = false
@@ -1342,12 +1354,18 @@ struct DimensionEdit: Identifiable {
     /// The last committed move or turn, whose amount the keypad can still change.
     private(set) var lastTransform: TransformRecord?
     /// A selected solid's widget center after it was dragged onto a corner, edge, or center of the
-    /// solid: where it sits and its axes, for the solid as it was then. It lapses when the
-    /// selection moves on or the solid changes any other way (Undo, an operation).
+    /// solid (or a sketch's onto one of its points): where it sits and its axes, for the solid or
+    /// sketch as it was then. It lapses when the selection moves on or the solid or sketch changes
+    /// any other way (Undo, an operation).
     private(set) var transformPivot: PlacedPivot?
     /// The widget center being dragged (Pencil down on it), and where it would land.
     private(set) var pivotDrag: PlacedPivot?
     private(set) var isDraggingPivot = false
+    /// Where a sketch's widget center was when its drag began, and the placed pivot there (nil at
+    /// the middle): a sketch moves so that spot lands where the center is dropped.
+    private var pivotDragStart: (center: SIMD3<Double>, axes: [SIMD3<Double>], kind: TransformPivot.Kind?)?
+    /// The sketch (or its copy) moved to where its center is being dragged, until Pencil lifts.
+    private var pivotMove: (workspace: Workspace, target: TransformTarget, onto: TransformPivot.Kind)?
     /// Offset Plane / Midplane in progress, and the plane it would make.
     private(set) var planeDraft: PlaneDraft?
     private(set) var constructionDraft: ConstructionDraft?
@@ -2784,6 +2802,7 @@ struct DimensionEdit: Identifiable {
         if let draft = alignDraft {
             switch item.selection {
             case .body(let id): return draft.bodies.contains(id)
+            case .sketch(let id): return draft.sketches.contains(id)
             case .plane(let id): return draft.to?.source == .plane(id)
             case .shape(let id): return draft.to?.source == .shape(id)
             default: return false
@@ -2995,17 +3014,24 @@ struct DimensionEdit: Identifiable {
         if let draft = revolveDraft { return revolveHint(draft) }
         if let draft = alignDraft {
             if let alignError { return alignError }
+            let sketchesOnly = draft.bodies.isEmpty && !draft.sketches.isEmpty
+            let things = sketchesOnly ? "sketches" : draft.sketches.isEmpty ? "solids" : "solids and sketches"
             switch draft.step {
-            case .bodies: return draft.bodies.isEmpty ? "Tap the solids to move." : "Tap more solids, or From and then a face, edge, or corner on them."
-            case .from: return "Tap what to align on the moving solids: a flat face, a round edge (or a cylinder's side for its nearer rim), a straight edge, or a corner (the dots)."
+            case .bodies: return draft.isEmpty ? "Tap the solids or sketches to move." : "Tap more solids or sketches, or From and then what on them to align."
+            case .from:
+                if sketchesOnly { return "Tap what to align on the moving sketches: a region, a line or circle, a point (the dots), or inside the sketch for its own plane." }
+                if draft.bodies.isEmpty { return "Tap the solids or sketches to move first." }
+                return "Tap what to align on the moving \(things): a flat face, a round edge (or a cylinder's side for its nearer rim), a straight edge, or a corner (the dots); on a sketch, a region, line, circle, or point."
             case .to:
-                if draft.from == nil { return "Tap From, then a face, edge, or corner of the moving solids." }
+                if draft.from == nil { return "Tap From, then what to align on the moving \(things)." }
                 if draft.to == nil {
                     if draft.from?.kind == .point { return "Tap the point it goes to: a corner of another solid, a sketch point, or the origin." }
+                    if draft.from?.liesOn == true { return "Tap where the sketch lies: a face, plane, or sketch region. It lies flat on it, facing the same way, upright on a wall." }
                     return "Tap where it goes: a face, plane, or sketch region for a face; a round edge, cylinder side, or circle for a round edge; a straight edge or line for a straight edge."
                 }
-                if draft.to?.kind == .point { return "The corner moves onto the point. Done moves the solids." }
-                return "Flip turns it over. Drag the double-arrow or tap the values to offset or turn it. Done moves the solids."
+                if draft.to?.kind == .point { return "The point moves onto the point. Done moves the \(things)." }
+                if draft.from?.liesOn == true { return "Flip turns it to face the other way. Drag the double-arrow or tap the values to offset or turn it. Done moves the \(things)." }
+                return "Flip turns it over. Drag the double-arrow or tap the values to offset or turn it. Done moves the \(things)."
             }
         }
         if let draft = subtractDraft {
@@ -3132,6 +3158,9 @@ struct DimensionEdit: Identifiable {
         if isPickingPlane { return "Draw on the grid, or tap one of the planes at the origin or a flat face to sketch on it." }
         if selectedConstructionPlane != nil { return "Construction plane selected. Tap Sketch to draw on it, or Offset Plane for a parallel plane." }
         if transformDrag?.copy == true { return "Copying. Lift Pencil to place the copy." }
+        if isDraggingPivot, case .sketch = transformWidgetTarget {
+            return "Drop the center on a point of this sketch to turn about it there, or on a solid's corner, edge, or center, another sketch's point, or the origin to move the sketch there."
+        }
         if isDraggingPivot { return "Drag the center onto a corner, an edge, or a circle or face center, of this solid or another, a sketch point, or the origin. Lift Pencil to turn about it there." }
         if isMultipleSelection {
             if pickedBodies.count > 1 {
@@ -3146,7 +3175,7 @@ struct DimensionEdit: Identifiable {
             return "Text sketch. Drag an arrow to move it or an arc to turn it (Create Copy keeps the original). Extrude raises or sinks the letters; Edit Text changes the words."
         }
         if selectedSketch != nil {
-            return "Drag an arrow to move the sketch or an arc to turn it. Turn on Create Copy to keep the original. Tap a line to keep drawing in it, or another sketch or region on its plane to pick it too."
+            return "Drag an arrow to move the sketch or an arc to turn it, or drag the center dot onto a corner or point to place the sketch there. Turn on Create Copy to keep the original. Tap a line to keep drawing in it, or another sketch or region on its plane to pick it too."
         }
         if let chain = selectedChain {
             return "\(Self.chainSummary(chain.count)) selected. Drag an arrow to slide them along the sketch or the arc to turn them. Turn on Create Copy to keep the originals. Whole Sketch picks all of it."
@@ -3264,7 +3293,7 @@ struct DimensionEdit: Identifiable {
         case .union: return "Tap the solids to unite."
         case .intersect: return "Tap the solids to intersect."
         case .subtract: return "Tap the solids to subtract from."
-        case .align: return "Tap the solids to move."
+        case .align: return "Tap the solids or sketches to move."
         case .mirror: return "Tap the solids and sketches to mirror."
         case .pattern: return "Tap the solids and sketches to pattern."
         case .scale: return "Tap the solids and sketches to scale."
@@ -5790,10 +5819,11 @@ struct DimensionEdit: Identifiable {
         switch target {
         case .sketch(let id):
             guard let sketch = workspace.sketch(id) else { return nil }
+            if let pivot = pivot(for: .sketch(sketch, workspace.shapes(in: id))) { return (pivot.center, pivot.axes) }
             plane = sketch.plane; center = workspace.center(of: sketch)
         case .body(let id):
             guard let body = workspace.bodies.first(where: { $0.id == id }) else { return nil }
-            if let pivot = pivot(for: body) { return (pivot.center, pivot.axes) }
+            if let pivot = pivot(for: .body(body)) { return (pivot.center, pivot.axes) }
             plane = body.profile.plane; center = workspace.center(of: body)
         case .shape(let id):
             guard let shape = workspace.shapes.first(where: { $0.id == id }) else { return nil }
@@ -5810,57 +5840,100 @@ struct DimensionEdit: Identifiable {
         return center.map { ($0, [plane.xAxis, plane.yAxis, plane.normalAxis]) }
     }
 
-    /// The placed (or, mid-drag, previewed) widget center of a solid, while the solid is unchanged.
-    private func pivot(for body: SolidBody) -> PlacedPivot? {
-        if isDraggingPivot, let pivotDrag, pivotDrag.bodyID == body.id { return pivotDrag }
-        guard let pivot = transformPivot, pivot.bodyID == body.id, pivot.body == body else { return nil }
+    /// The placed (or, mid-drag, previewed) widget center of a solid or sketch, while it is unchanged.
+    private func pivot(for owner: PlacedPivot.Owner) -> PlacedPivot? {
+        if isDraggingPivot, let pivotDrag, pivotDrag.owner.id == owner.id { return pivotDrag }
+        guard let pivot = transformPivot, pivot.owner == owner else { return nil }
         return pivot
     }
 
-    /// Pencil down on a solid's widget center: drag it to a corner, an edge, or a center (of this
-    /// solid or another), a sketch point, or the origin to move or turn about there. Sketches keep
-    /// their widget at their middle.
+    /// The solid, or the whole sketch and its shapes, whose widget center can be placed.
+    private func pivotOwner(_ target: TransformTarget?) -> PlacedPivot.Owner? {
+        switch target {
+        case .body(let id): workspace.bodies.first { $0.id == id }.map { .body($0) }
+        case .sketch(let id): workspace.sketch(id).map { .sketch($0, workspace.shapes(in: id)) }
+        default: nil
+        }
+    }
+
+    /// Pencil down on a solid's or whole sketch's widget center. A solid's goes to a corner, an
+    /// edge, or a center (of this solid or another), a sketch point, or the origin, to move or turn
+    /// about there. A sketch's goes to its middle or one of its own points the same way; dropped on
+    /// anything else (a solid's corner, edge, or center, another sketch's point, the origin), the
+    /// sketch moves so the center lands there (November 28, 2026).
     @discardableResult func beginPivotDrag() -> Bool {
-        guard case .body(let id) = transformWidgetTarget, transformDrag == nil, !isEditingBlocked,
-              let body = workspace.bodies.first(where: { $0.id == id }) else { return false }
+        guard let target = transformWidgetTarget, transformDrag == nil, !isEditingBlocked,
+              let owner = pivotOwner(target), let frame = transformFrame(of: target) else { return false }
         dimensionEdit = nil
         lastTransform = nil
-        pivotDrag = pivot(for: body)
+        let placed = pivot(for: owner)
+        pivotDrag = placed
+        pivotDragStart = (frame.center, frame.axes, placed?.kind)
+        pivotMove = nil
         isDraggingPivot = true
         return true
     }
 
     /// Where the dragged center would land (nil while it is over nothing it can snap to).
     func previewPivot(_ snap: TransformPivot?) {
-        guard isDraggingPivot, case .body(let id) = transformWidgetTarget,
-              let body = workspace.bodies.first(where: { $0.id == id }) else { return }
-        let plane = body.profile.plane
-        let placed = snap.map { snap in
-            PlacedPivot(bodyID: id, body: body, kind: snap.kind, center: snap.point,
-                        axes: snap.axes(from: [plane.xAxis, plane.yAxis, plane.normalAxis]))
-        }
-        if let placed { pivotDrag = placed }
+        guard isDraggingPivot, let target = transformWidgetTarget, let owner = pivotOwner(target) else { return }
         if snapLabel != (snap?.kind.title ?? "") { snapLabel = snap?.kind.title ?? "" }
+        guard let snap else { return }
+        switch owner {
+        case .body(let body):
+            let plane = body.profile.plane
+            pivotDrag = PlacedPivot(owner: owner, kind: snap.kind, center: snap.point,
+                                    axes: snap.axes(from: [plane.xAxis, plane.yAxis, plane.normalAxis]))
+        case .sketch(let sketch, let shapes):
+            let plane = sketch.plane
+            let own = snap.kind == .center || TransformPivot.snaps(of: shapes).contains { simd_distance($0.point, snap.point) < 1e-6 }
+            if own {
+                // On the sketch itself: the widget goes there and the sketch stays put.
+                pivotDrag = PlacedPivot(owner: owner, kind: snap.kind, center: snap.point, axes: [plane.xAxis, plane.yAxis, plane.normalAxis])
+                pivotMove = nil
+                editPreview = nil
+            } else if let start = pivotDragStart,
+                      let moved = workspace.transforming(target, by: .move(snap.point - start.center), copy: transformCopies) {
+                // Anywhere else: the sketch (or its copy) follows, its center landing there.
+                pivotDrag = PlacedPivot(owner: owner, kind: start.kind ?? .center, center: snap.point, axes: start.axes)
+                pivotMove = (moved.workspace, moved.target, snap.kind)
+                editPreview = moved.workspace
+            }
+        }
     }
 
-    /// Pencil lift: the widget stays where the center was last snapped. Nothing in the document
-    /// changes, so this is not an undo step.
+    /// Pencil lift: the widget stays where the center was last snapped, which changes nothing in
+    /// the document and is not an undo step; or the sketch moved there, in one undo step.
     func finishPivotDrag(cancelled: Bool) {
         guard isDraggingPivot else { return }
         isDraggingPivot = false
         snapLabel = ""
+        let start = pivotDragStart, move = pivotMove
+        pivotDragStart = nil
+        pivotMove = nil
         defer { pivotDrag = nil }
+        if let move {
+            editPreview = nil
+            guard !cancelled, let pivotDrag, requireNewEditingAccess() else { return }
+            commit(move.workspace)
+            pickAgain(move.target)
+            // A center placed on one of the sketch's points stays on that point, now where it was dropped.
+            if let kind = start?.kind, let owner = pivotOwner(move.target) {
+                transformPivot = PlacedPivot(owner: owner, kind: kind, center: pivotDrag.center, axes: pivotDrag.axes)
+            }
+            status = "\(transformCopies ? "Copy" : "Sketch") moved to \(move.onto.title.lowercased())"
+            return
+        }
         guard !cancelled, let pivotDrag else { return }
         transformPivot = pivotDrag.kind == .center ? nil : pivotDrag
         status = "Widget at \(pivotDrag.kind.title.lowercased())"
     }
 
-    /// After a move or turn, a placed widget center stays on the same spot of the solid (or its copy).
+    /// After a move or turn, a placed widget center stays on the same spot of the solid or sketch (or its copy).
     private func carryPivot(of record: TransformRecord, to target: TransformTarget) {
-        guard let kind = record.pivot, case .body(let id) = target,
-              let body = workspace.bodies.first(where: { $0.id == id }) else { return }
+        guard let kind = record.pivot, let owner = pivotOwner(target) else { return }
         let transform = record.transform
-        transformPivot = PlacedPivot(bodyID: id, body: body, kind: kind, center: transform.apply(point: record.center),
+        transformPivot = PlacedPivot(owner: owner, kind: kind, center: transform.apply(point: record.center),
                                      axes: record.axes.map { transform.apply(vector: $0) })
     }
 
@@ -5949,8 +6022,7 @@ struct DimensionEdit: Identifiable {
               let frame = transformFrame(of: target) else { return false }
         dimensionEdit = nil
         lastTransform = nil
-        var pivot: TransformPivot.Kind?
-        if case .body(let id) = target, let body = workspace.bodies.first(where: { $0.id == id }) { pivot = self.pivot(for: body)?.kind }
+        let pivot = pivotOwner(target).flatMap { self.pivot(for: $0)?.kind }
         transformDrag = TransformRecord(base: workspace, target: target, handle: handle, amount: 0, copy: transformCopies,
                                         center: frame.center, axes: frame.axes, pivot: pivot)
         return true
@@ -6284,6 +6356,14 @@ struct DimensionEdit: Identifiable {
             if let body = workspace.bodies.first(where: { $0.id == bodyID }), let feature = AlignFeature.edge(edge.index, of: body) {
                 draft.from = feature; draft.step = .to
             }
+        case .sketch(let id):
+            draft.sketches = [id]; draft.step = .from
+        case .profile(let id):
+            // A selected region is also what gets aligned: it lies on the target.
+            if let profile = workspace.profiles.first(where: { $0.id == id }), let sketch = sketchID(of: profile) {
+                draft.sketches = [sketch]
+                draft.from = .movingRegion(profile); draft.step = .to
+            }
         default: break
         }
         cancelTransient()
@@ -6311,6 +6391,34 @@ struct DimensionEdit: Identifiable {
         alignDraft = draft
         UISelectionFeedbackGenerator().selectionChanged()
         updateAlignPreview()
+    }
+
+    /// Picks (or unpicks) a whole sketch to move. Unpicking it drops a From on it.
+    func toggleAlignSketch(_ id: UUID) {
+        guard var draft = alignDraft, workspace.isShown(sketch: id) else { return }
+        if let index = draft.sketches.firstIndex(of: id) {
+            draft.sketches.remove(at: index)
+            if let from = draft.from, isOn(from, sketch: id) { draft.from = nil }
+        } else { draft.sketches.append(id) }
+        alignDraft = draft
+        UISelectionFeedbackGenerator().selectionChanged()
+        updateAlignPreview()
+    }
+
+    /// The sketch a region is made of (the first shape's).
+    func sketchID(of profile: SketchProfile) -> UUID? {
+        profile.sourceIDs.lazy.compactMap { id in self.workspace.shapes.first { $0.id == id }?.sketch }.first
+    }
+
+    /// Whether an Align feature is a region, plane, line, circle, or point of sketch `id`.
+    func isOn(_ feature: AlignFeature, sketch id: UUID) -> Bool {
+        func shape(_ shapeID: UUID) -> Bool { workspace.shapes.first { $0.id == shapeID }?.sketch == id }
+        switch feature.source {
+        case .sketchPlane(let sketch): return sketch == id
+        case .shape(let shapeID), .sketchPoint(let shapeID, _): return shape(shapeID)
+        case .profile(let profileID): return workspace.profiles.first { $0.id == profileID }.flatMap(sketchID) == id
+        default: return false
+        }
     }
 
     /// What gets aligned: a face or edge of a moving solid. The target comes next.
@@ -6346,6 +6454,7 @@ struct DimensionEdit: Identifiable {
         guard let draft = alignDraft else { return }
         switch (draft.step, row) {
         case (.bodies, .body(let id)): toggleAlignBody(id)
+        case (.bodies, .sketch(let id)): toggleAlignSketch(id)
         case (.to, .plane(let id)):
             if let plane = workspace.constructionPlanes.first(where: { $0.id == id }) { setAlignTo(.plane(.construction(plane))) }
         case (.to, .shape(let id)):
@@ -6362,23 +6471,35 @@ struct DimensionEdit: Identifiable {
 
     private func updateAlignPreview() {
         alignError = nil
-        guard let draft = alignDraft, !draft.bodies.isEmpty, let from = draft.from, let to = draft.to else { alignPreview = nil; return }
+        guard let draft = alignDraft, !draft.isEmpty, let from = draft.from, let to = draft.to else { alignPreview = nil; return }
         guard from.kind == to.kind, let transform = alignTransform else {
             alignPreview = nil
-            alignError = "Those do not go together: align a flat face with a face or plane, a round edge with a circle, a straight edge with a line, or a corner with a point."
+            alignError = draft.bodies.isEmpty
+                ? "Those do not go together: align a region or the sketch with a face or plane, a circle with a circle, a line with a line, or a point with a point."
+                : "Those do not go together: align a flat face with a face or plane, a round edge with a circle, a straight edge with a line, or a corner with a point."
             return
         }
-        alignPreview = Aligning.moving(draft.bodies, in: workspace, by: transform)
-        if alignPreview == nil { alignError = "The solids cannot be moved there." }
+        alignPreview = Self.aligning(draft, in: workspace, by: transform)
+        if alignPreview == nil { alignError = draft.bodies.isEmpty ? "The sketches cannot be moved there." : "The solids cannot be moved there." }
     }
 
-    /// One undo step; the first moved solid is selected.
+    /// The workspace with the draft's solids and sketches moved; nil if a solid no longer builds.
+    static func aligning(_ draft: AlignDraft, in workspace: Workspace, by transform: RigidTransform) -> Workspace? {
+        guard var result = draft.bodies.isEmpty ? workspace : Aligning.moving(draft.bodies, in: workspace, by: transform) else { return nil }
+        for id in draft.sketches {
+            guard let moved = result.transformingSketch(id, by: transform, copy: false, checked: false) else { return nil }
+            result = moved.workspace
+        }
+        return draft.sketches.isEmpty || result.isValidApartFromBodies ? result : nil
+    }
+
+    /// One undo step; the first moved solid (or sketch) is selected.
     func confirmAlign() {
         guard let preview = alignPreview, let draft = alignDraft, !isEditingBlocked else { return }
         clearAlign()
         commit(preview)
         status = "Aligned"
-        selection = draft.bodies.first.map { .body($0) }
+        selection = draft.bodies.first.map { .body($0) } ?? draft.sketches.first.map { .sketch($0) }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
@@ -9206,7 +9327,7 @@ struct DimensionEdit: Identifiable {
     }
 
     /// Saves the project. `withThumbnail` also draws the model's picture for the document browser
-    /// (on leaving the project or the app, not after every change).
+    /// and Home (on Save and on leaving the project or the app, not after every change).
     func save(withThumbnail: Bool = false, completion: (@MainActor @Sendable (Bool) -> Void)? = nil) {
         // Edits in quick succession (keypad entries, the assistant's steps, undo held down) save
         // once at the end of the burst rather than writing the whole file for each (November 8,
@@ -9260,6 +9381,7 @@ struct DimensionEdit: Identifiable {
                     let saved = self.document?.hasUnsavedChanges == true ? "Changes pending" : "Saved"
                     if self.status != saved { self.status = saved }
                     if self.saveError != nil { self.saveError = nil }
+                    if withThumbnail { self.onPictureSaved?() }
                 } else {
                     self.status = "Not saved"
                     self.saveError = "Your changes are still open. Check the file's location and available storage, then try Save again or use Save As."

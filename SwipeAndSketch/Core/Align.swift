@@ -3,13 +3,16 @@ import simd
 
 /// Something Align lines up, in world millimeters (the From and To picks): a flat face or
 /// plane, a circle (circular edge or sketch circle), a straight line (edge or sketch line), or a
-/// point (a solid's corner, a sketch point, or the origin).
+/// point (a solid's corner, a sketch point, or the origin). Whole sketches move with Align too
+/// (November 28, 2026): a region or the sketch's own plane lies on a plane target.
 struct AlignFeature: Equatable, Sendable {
     enum Kind: Equatable, Sendable { case plane, circle, line, point }
     enum Source: Hashable, Sendable {
         case face(UUID, Int), edge(UUID, Int), plane(UUID), world(SketchPlane), shape(UUID), profile(String)
         /// A corner of a solid, and a point of a sketch shape (both by where they are), and the origin.
         case vertex(UUID, SIMD3<Double>), sketchPoint(UUID, SIMD3<Double>), origin
+        /// The plane of a whole sketch that moves, for sketches with no region (lines, text).
+        case sketchPlane(UUID)
     }
     var kind: Kind
     var source: Source
@@ -20,6 +23,32 @@ struct AlignFeature: Equatable, Sendable {
     var direction: SIMD3<Double>
     /// What to highlight.
     var outline: [SIMD3<Double>]
+    /// For a moving sketch's region or plane: the sketch's own up (its plane's y axis), which
+    /// Align stands upright on a wall. Nil for everything else.
+    var up: SIMD3<Double>? = nil
+
+    /// A plane of a moving sketch (a region of it, or its own plane), which lies on a plane
+    /// target facing the same way, rather than meeting it face to face as a solid's face does.
+    var liesOn: Bool { up != nil }
+
+    /// A region of a sketch that moves: it lies on the target, keeping its own up.
+    static func movingRegion(_ profile: SketchProfile) -> AlignFeature {
+        var feature = plane(.profile(profile))
+        feature.up = profile.plane.yAxis
+        return feature
+    }
+
+    /// The plane of a whole sketch that moves, at the middle of its shapes, outlined by the box
+    /// around them. Nil for a sketch with nothing in it.
+    static func sketchPlane(_ sketch: Sketch, shapes: [SketchShape]) -> AlignFeature? {
+        let points = shapes.flatMap(\.outline)
+        guard let first = points.first else { return nil }
+        let low = points.reduce(first) { Point2(x: min($0.x, $1.x), y: min($0.y, $1.y)) }
+        let high = points.reduce(first) { Point2(x: max($0.x, $1.x), y: max($0.y, $1.y)) }
+        let box = [low, Point2(x: high.x, y: low.y), high, Point2(x: low.x, y: high.y)].map { sketch.plane.point($0) }
+        return AlignFeature(kind: .plane, source: .sketchPlane(sketch.id), point: sketch.plane.point((low + high) * 0.5),
+                            direction: simd_normalize(sketch.plane.normalAxis), outline: box, up: sketch.plane.yAxis)
+    }
 
     /// A flat face, construction plane, world plane, or sketch region.
     static func plane(_ reference: PlaneReference) -> AlignFeature {
@@ -125,7 +154,9 @@ struct AlignFeature: Equatable, Sendable {
 /// Align: the rigid motion that brings a feature of the moving
 /// solids onto a target. Flat to flat meets face to face (normals opposite), centered on a face
 /// target; circle to circle is concentric; line to line is collinear, midpoint to midpoint; point to
-/// point moves without turning.
+/// point moves without turning. A moving sketch's region or plane instead lies on a plane target
+/// facing the same way, turned so its own up points up a wall (as far as it can), so a logo or
+/// text drawn on Top reads upright on a side face.
 /// `flip` turns the result over (flat faces flush the same way, circles and lines reversed),
 /// `offset` moves along the target's normal or axis, and `angle` turns about it.
 enum Aligning {
@@ -137,11 +168,22 @@ enum Aligning {
         let t = simd_normalize(target.direction), s = simd_normalize(source.direction)
         var wanted: SIMD3<Double>
         switch target.kind {
-        case .plane: wanted = -t
+        case .plane: wanted = source.liesOn ? t : -t
         case .circle, .line, .point: wanted = simd_dot(s, t) >= 0 ? t : -t   // the shorter turn
         }
         if flip { wanted = -wanted }
-        let turn = rotation(from: s, to: wanted)
+        var turn = rotation(from: s, to: wanted)
+        if target.kind == .plane, let up = source.up {
+            // Upright on a wall: the sketch's up turned onto the wall's upward direction. On a
+            // floor or ceiling (no upward direction in it), the shortest turn is kept.
+            let worldUp = SIMD3<Double>(0, 0, 1), along = worldUp - t * simd_dot(worldUp, t)
+            let turned = turn.act(up), inPlane = turned - t * simd_dot(turned, t)
+            if simd_length(along) > 0.2, simd_length(inPlane) > 1e-9 {
+                let a = simd_normalize(inPlane), b = simd_normalize(along)
+                let spin = atan2(simd_dot(simd_cross(a, b), t), simd_dot(a, b))
+                turn = simd_quatd(angle: spin, axis: t) * turn
+            }
+        }
         let spin = simd_quatd(angle: angle * .pi / 180, axis: t)
         var anchor = target.point
         if target.kind == .plane && !target.centers {

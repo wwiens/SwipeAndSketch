@@ -497,6 +497,45 @@ import Observation
         try await waitUntil { again.projects.map(\.name) == ["Lid"] }
     }
 
+    func testRecentProjectsTakeThePictureOfEachSave() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "RecentProjectsTests-\(UUID().uuidString)"))
+        func picture(_ color: UIColor) -> Data {
+            UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { color.setFill(); $0.fill(CGRect(x: 0, y: 0, width: 4, height: 4)) }
+        }
+        let url = documents.appendingPathComponent("Lid.swipesketch")
+        var project = Project()
+        project.preview = picture(.red)
+        try ProjectCodec.create(project, at: url)
+        let recents = RecentProjects(defaults: defaults, documents: documents, cache: root.appendingPathComponent("Pictures"))
+        recents.record(url, project: project)
+        try await waitUntil { recents.projects.count == 1 }
+        let id = recents.projects[0].id
+        let first = try XCTUnwrap(recents.pictures[id]?.pngData())
+
+        // Saved with a solid and a new picture, the project still open.
+        project.workspace = Workspace(bodies: [SolidBody(profile: Geometry.profiles(in: [SketchShape(kind: .rectangle, plane: .top, start: .init(x: 0, y: 0), end: .init(x: 10, y: 10))], on: .top)[0], depth: 5)])
+        project.preview = picture(.blue)
+        recents.update(url, project: project)
+        XCTAssertNotEqual(try XCTUnwrap(recents.pictures[id]?.pngData()), first, "The card shows the picture just saved")
+        XCTAssertEqual(recents.projects[0].solids, 1)
+
+        // Quit before the project was left: the next launch shows the saved picture too.
+        let again = RecentProjects(defaults: defaults, documents: documents, cache: root.appendingPathComponent("Pictures"))
+        again.refresh()
+        try await waitUntil { again.pictures[id] != nil }
+        XCTAssertEqual(again.pictures[id]?.pngData(), recents.pictures[id]?.pngData())
+        XCTAssertNotEqual(again.pictures[id]?.pngData(), first)
+        XCTAssertEqual(again.projects.first?.solids, 1)
+
+        // A file Home does not know is left alone.
+        recents.update(documents.appendingPathComponent("Other.swipesketch"), project: project)
+        XCTAssertEqual(recents.projects.count, 1)
+    }
+
     func testRecentProjectsFollowMovedFilesAndDropDeletedOnes() async throws {
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let documents = root.appendingPathComponent("Documents"), elsewhere = root.appendingPathComponent("Elsewhere")

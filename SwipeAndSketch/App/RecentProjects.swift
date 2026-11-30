@@ -77,13 +77,36 @@ struct RecentProject: Identifiable, Equatable, Sendable {
         for old in stored.dropFirst(Self.limit) { try? FileManager.default.removeItem(at: pictureURL(old.picture)) }
         stored = Array(stored.prefix(Self.limit))
         dismissed.remove(path)
-        if let png = project.preview, let image = ProjectPreview.image(from: png).map(UIImage.init(cgImage:)) {
-            try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
-            try? png.write(to: pictureURL(entry.picture), options: .atomic)
-            pictures[path] = image
-        }
+        keepPicture(of: project, as: entry.picture, for: path)
         save()
         refresh()
+    }
+
+    /// Takes the open project's picture and counts after a save that drew its picture (Save, or the
+    /// app going to the background), so Home shows the saved model even when the app is quit or
+    /// stopped before the project is left (November 29, 2026: the card kept the picture from when
+    /// the project was last left). It does not move the project in the list or look for others.
+    func update(_ url: URL, project: Project) {
+        let path = Self.key(url)
+        guard let index = stored.firstIndex(where: { $0.path == path }) else { return }
+        stored[index].sketches = project.workspace.sketches.count
+        stored[index].solids = project.workspace.bodies.count
+        if let found = projects.firstIndex(where: { $0.id == path }) {
+            projects[found].sketches = stored[index].sketches
+            projects[found].solids = stored[index].solids
+        }
+        keepPicture(of: project, as: stored[index].picture, for: path)
+        save()
+    }
+
+    /// Caches the project's saved picture (unless it is the one already cached) and shows it.
+    private func keepPicture(of project: Project, as id: UUID, for path: String) {
+        let url = pictureURL(id)
+        guard let png = project.preview, pictures[path] == nil || (try? Data(contentsOf: url)) != png,
+              let image = ProjectPreview.image(from: png).map(UIImage.init(cgImage:)) else { return }
+        try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        try? png.write(to: url, options: .atomic)
+        pictures[path] = image
     }
 
     /// The projects as they are now, found afresh and shown on Home too (Shortcuts and Siri, which

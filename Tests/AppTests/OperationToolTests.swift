@@ -483,6 +483,81 @@ import simd
         XCTAssertTrue(session.hint.contains("corner with a point"), session.hint)
     }
 
+    /// The box, with a 20 × 20 square sketch of its own on Top at x 80…100, y 40…60, selected.
+    func squareSketch(_ session: ModelingSession, _ controller: CanvasController) throws -> UUID {
+        session.beginSketch(); session.pickPlane(.top)
+        session.addShape(.init(kind: .rectangle, plane: .top, start: .init(x: 80, y: 40), end: .init(x: 100, y: 60)))
+        session.exitSketch()
+        session.requestCamera(.reset)
+        controller.refresh()
+        let id = try XCTUnwrap(session.workspace.shapes.last?.sketch)
+        XCTAssertEqual(session.selection, .sketch(id))
+        return id
+    }
+
+    func testAlignStandsASketchUprightOnASolidsSide() throws {
+        let (session, controller) = boxScene()
+        let id = try squareSketch(session, controller)
+        session.chooseTool(.align)
+        XCTAssertEqual(session.alignDraft?.sketches, [id], "The selected sketch is what moves")
+        XCTAssertEqual(session.alignDraft?.step, .from)
+        controller.refresh()
+        tap(controller, SIMD3(90, 50, 0))
+        let from = try XCTUnwrap(session.alignDraft?.from)
+        XCTAssertEqual(from.kind, .plane, "Its region")
+        XCTAssertTrue(from.liesOn)
+        XCTAssertTrue(session.hint.contains("lies flat"), session.hint)
+        // Onto the box's front face (y = −20).
+        tap(controller, SIMD3(0, -20, 10))
+        let to = try XCTUnwrap(session.alignDraft?.to)
+        XCTAssertEqual(to.kind, .plane)
+        let preview = try XCTUnwrap(session.alignPreview?.sketch(id))
+        XCTAssertLessThan(simd_distance(preview.plane.normalAxis, SIMD3(0, -1, 0)), 1e-6, "Facing out of the front, the way the face does")
+        XCTAssertLessThan(simd_distance(preview.plane.yAxis, SIMD3(0, 0, 1)), 1e-6, "Upright on the wall")
+        XCTAssertEqual(session.workspace.sketch(id)?.plane, .top, "A preview until Done")
+        attach(controller, "Align a sketch onto a solid's side")
+        session.confirmAlign()
+        XCTAssertNil(session.alignDraft)
+        XCTAssertEqual(session.selection, .sketch(id))
+        let sketch = try XCTUnwrap(session.workspace.sketch(id))
+        let center = try XCTUnwrap(session.workspace.center(of: sketch))
+        XCTAssertLessThan(simd_distance(center, SIMD3(0, -20, 10)), 1e-6, "Centered on the face")
+        session.undo()
+        XCTAssertEqual(session.workspace.sketch(id)?.plane, .top, "One undo step")
+    }
+
+    func testAlignPicksSketchesToMoveAndKeepsThemOutOfTheTargets() throws {
+        let (session, controller) = boxScene()
+        let id = try squareSketch(session, controller)
+        session.select(nil)
+        session.chooseTool(.align)
+        XCTAssertEqual(session.alignDraft?.step, .bodies)
+        controller.refresh()
+        tap(controller, SIMD3(100, 50, 0))
+        XCTAssertEqual(session.alignDraft?.sketches, [id], "A tap on its line picks the sketch")
+        XCTAssertEqual(session.alignDraft?.bodies, [])
+        session.chooseAlignStep(.from)
+        // Its corner, then the box's top corner: point to point.
+        tap(controller, SIMD3(80, 40, 0))
+        XCTAssertEqual(session.alignDraft?.from?.kind, .point)
+        tap(controller, SIMD3(80, 40, 0))
+        XCTAssertNotEqual(session.alignDraft?.to?.kind, .point, "The moving sketch's own points are no target")
+        tap(controller, SIMD3(30, 20, 20))
+        XCTAssertEqual(session.alignDraft?.to?.kind, .point)
+        session.confirmAlign()
+        let sketch = try XCTUnwrap(session.workspace.sketch(id))
+        let corners = session.workspace.shapes(in: id).flatMap { shape in shape.outline.map { sketch.plane.point($0) } }
+        XCTAssertTrue(corners.contains { simd_distance($0, SIMD3(30, 20, 20)) < 1e-6 }, "Its corner is on the box's corner")
+        XCTAssertEqual(sketch.plane.normalAxis.z, 1, accuracy: 1e-9, "A point move does not turn it")
+        session.select(.sketch(id))
+        session.chooseTool(.align)
+        session.chooseAlignStep(.bodies)
+        tap(controller, SIMD3(0, 0, 20))
+        XCTAssertEqual(session.alignDraft?.bodies.count, 1, "Solids join the sketch")
+        XCTAssertEqual(session.alignDraft?.count, 2)
+        session.cancelAlign()
+    }
+
     func testAlignNeedsMatchingKindsAndStartsFromAnEdge() throws {
         let (session, controller) = boxScene()
         addTouchingBox(session, from: 60, to: 80)

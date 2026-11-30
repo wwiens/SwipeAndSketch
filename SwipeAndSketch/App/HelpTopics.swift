@@ -352,7 +352,10 @@ enum HelpTopic: String, CaseIterable, Identifiable {
             HelpOverview(
                 summary: "The whole sketch is selected. Move it, turn it, or copy it.",
                 steps: ["Drag an arrow to move the sketch along it.", "Drag an arc to turn it.", "Tap a value to type an exact distance or angle."],
-                tips: ["Turn on Create Copy to leave the original where it was.", "Tap one of its lines to go back to drawing in it.",
+                tips: ["To place it exactly, drag the center dot onto one of the sketch's own corners, ends, or centers, then drag it again onto a solid's corner, edge, or center, another sketch's point, or the origin: the sketch moves so that point lands there.",
+                       "With the center on one of its points, the arcs turn the sketch about that point.",
+                       "To stand it on a face at another angle, choose Transform, then Align: it lies on the face, upright on a wall.",
+                       "Turn on Create Copy to leave the original where it was.", "Tap one of its lines to go back to drawing in it.",
                        "Extrude above the dock extrudes every region of the sketch. Tap another sketch or region on its plane to pick it too.",
                        "In the Model Tree, the arrow beside a sketch folds its shapes away or shows them."])
         case .sketchChain:
@@ -636,9 +639,11 @@ enum HelpTopic: String, CaseIterable, Identifiable {
                 tips: ["Several cutters can split it more than once.", "Parts that end up apart, even on the same side, become separate solids."])
         case .align:
             HelpOverview(
-                summary: "Align moves a solid so one of its faces, edges, or corners meets another.",
-                steps: ["Tap the solids to move.", "Tap From, then a face, edge, or corner on them.", "Tap To, then where it should go.", "Tap Done."],
-                tips: ["Flip turns it over. Drag the arrow to leave a gap.", "To line up round parts, tap a cylinder's side: it picks the rim nearer your tap."])
+                summary: "Align moves a solid or a whole sketch so one of its faces, edges, corners, regions, or points meets another.",
+                steps: ["Tap the solids or sketches to move.", "Tap From, then a face, edge, or corner on them, or a sketch's region, line, circle, or point.", "Tap To, then where it should go.", "Tap Done."],
+                tips: ["Flip turns it over. Drag the arrow to leave a gap.", "To line up round parts, tap a cylinder's side: it picks the rim nearer your tap.",
+                       "A sketch lies flat on a face or plane, facing the same way, and stands upright on a wall, so a logo drawn on Top reads right on a side. Tap inside a sketch with no region to use its own plane.",
+                       "To place a sketch by one point, you can also drag its center dot instead."])
         case .mirror:
             HelpOverview(
                 summary: "Mirror makes a reflected copy across a plane.",

@@ -195,7 +195,6 @@ struct PrintSheet: View {
     @State private var choosingFolder = false
     /// Save to Folder with no folder yet: pick one, then save there as soon as the picker closes.
     @State private var saveAfterPicking = false
-    @State private var pickedFolder: URL?
     @AppStorage("export.format") private var formatName = ModelExport.Format.threeMF.rawValue
     private var format: ModelExport.Format { ModelExport.Format(rawValue: formatName) ?? .threeMF }
 
@@ -222,8 +221,10 @@ struct PrintSheet: View {
             }
         }
         .presentationBackground(Color("ss-canvas"))
-        .sheet(isPresented: $choosingFolder, onDismiss: folderPickerClosed) {
-            FolderPicker { url in pickedFolder = url }.ignoresSafeArea()
+        // The picker hands over its folder after its sheet has closed, so the folder is taken
+        // here rather than when the sheet closes.
+        .sheet(isPresented: $choosingFolder) {
+            FolderPicker(picked: folderPicked).ignoresSafeArea()
         }
         // The file is shared from here, over this sheet. Shared (saved, sent, opened in an app), the
         // export is done and both close; cancelled, Export stays open to try again.
@@ -417,9 +418,8 @@ struct PrintSheet: View {
     }
 
     /// A folder picked for Save to Folder is remembered, then saved into at once.
-    private func folderPickerClosed() {
-        defer { pickedFolder = nil; saveAfterPicking = false }
-        guard let url = pickedFolder else { return }
+    private func folderPicked(_ url: URL) {
+        defer { saveAfterPicking = false }
         session.rememberPrintFolder(url)
         if saveAfterPicking, session.printFolderName != nil { session.sendToPrinter(parts, toFolder: true, format: format) }
     }

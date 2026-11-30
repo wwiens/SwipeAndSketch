@@ -3140,7 +3140,7 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
     /// What Offset Plane / Midplane picks under the Pencil: the nearest flat face, sketch region, or
     /// construction plane; the world plane squares only where none of those is (they reach past
     /// small solids, and a face is what is usually meant).
-    private func planeReference(at point: CGPoint, committed: Bool = false) -> PlaneReference? {
+    private func planeReference(at point: CGPoint, committed: Bool = false, skippingSketches skipped: Set<UUID> = []) -> PlaneReference? {
         var best: (reference: PlaneReference, depth: Double)?
         func consider(_ reference: PlaneReference?, _ depth: Double) {
             guard let reference, depth > (best?.depth ?? -.infinity) + 1e-6 else { return }
@@ -3152,6 +3152,7 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
         }
         if let hit = constructionPlaneHit(at: point) { consider(.construction(hit.plane), hit.depth) }
         for profile in session.visibleWorkspace.profiles where abs(simd_dot(viewDirection, profile.plane.normalAxis)) > 0.05 && !profile.isFaceArea {
+            if !skipped.isEmpty, skipped.contains(session.sketchID(of: profile) ?? UUID()) { continue }
             guard let local = pointOnPlane(point, plane: profile.plane), Geometry.contains(local, in: profile.outline) else { continue }
             consider(.profile(profile), simd_dot(profile.plane.point(local), viewDirection))
         }
@@ -3175,22 +3176,36 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
 
     // MARK: Align
 
-    /// Align: a tap picks a solid to move, the face or edge on it to align, or the target,
-    /// depending on the step. Everything is picked as committed, not where the preview moved it.
+    /// Align: a tap picks a solid or whole sketch to move, the feature on it to align, or the
+    /// target, depending on the step. Everything is picked as committed, not where the preview moved it.
     private func alignTap(at point: CGPoint) {
         guard let draft = session.alignDraft else { return }
-        let moving = Set(draft.bodies)
+        let moving = Set(draft.bodies), sketches = Set(draft.sketches)
+        func movingShape(_ shape: SketchShape?) -> SketchShape? { shape.flatMap { sketches.contains($0.sketch ?? UUID()) ? $0 : nil } }
         switch draft.step {
         case .bodies:
-            if let hit = frontSurface(at: point, committed: true) { session.toggleAlignBody(hit.bodyID) }
+            // A sketch line or region in front of the solid under it picks its sketch.
+            let surface = frontSurface(at: point, committed: true)
+            if let line = nearestSketch(at: point, over: surface), let id = line.sketch {
+                session.toggleAlignSketch(id)
+            } else if let region = alignRegion(at: point, over: surface, in: nil), let id = session.sketchID(of: region) {
+                session.toggleAlignSketch(id)
+            } else if let hit = surface {
+                session.toggleAlignBody(hit.bodyID)
+            }
         case .from:
-            // Corners first: a tap near one picks the point rather than the edges meeting there.
-            if let corner = alignPoint(at: point, moving: moving, from: true) {
+            let surface = frontSurface(at: point, committed: true)
+            // Corners and sketch points first: a tap near one picks the point rather than the edges meeting there.
+            if let corner = alignPoint(at: point, moving: moving, sketches: sketches, from: true) {
                 session.setAlignFrom(corner)
+            } else if let line = movingShape(nearestSketch(at: point, over: surface)), let feature = AlignFeature.shape(line) {
+                session.setAlignFrom(feature)
             } else if let (bodyID, edge) = solidEdge(at: point, tolerance: 8), moving.contains(bodyID),
                let body = session.workspace.bodies.first(where: { $0.id == bodyID }), let feature = AlignFeature.edge(edge, of: body) {
                 session.setAlignFrom(feature)
-            } else if let hit = frontSurface(at: point, committed: true), moving.contains(hit.bodyID),
+            } else if !sketches.isEmpty, let region = alignRegion(at: point, over: surface, in: sketches) {
+                session.setAlignFrom(.movingRegion(region))
+            } else if let hit = surface, moving.contains(hit.bodyID),
                       let body = session.workspace.bodies.first(where: { $0.id == hit.bodyID }) {
                 // A flat face, or a round face's nearer rim (a cylinder's side).
                 if hit.plane != nil, let reference = PlaneReference.face(hit.face, of: body) {
@@ -3198,12 +3213,15 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
                 } else if hit.plane == nil, let rim = AlignFeature.rim(of: hit.face, of: body, near: hit.point) {
                     session.setAlignFrom(rim)
                 }
+            } else if let plane = alignSketchPlane(at: point, in: sketches) {
+                // Inside a moving sketch but on none of its regions: its own plane.
+                session.setAlignFrom(plane)
             }
         case .to:
             let surface = frontSurface(at: point, committed: true)
-            if let target = alignPoint(at: point, moving: moving, from: false) {
+            if let target = alignPoint(at: point, moving: moving, sketches: sketches, from: false) {
                 session.setAlignTo(target)
-            } else if let line = nearestSketch(at: point, over: surface), let feature = AlignFeature.shape(line) {
+            } else if let line = nearestSketch(at: point, over: surface), !sketches.contains(line.sketch ?? UUID()), let feature = AlignFeature.shape(line) {
                 session.setAlignTo(feature)
             } else if let (bodyID, edge) = solidEdge(at: point, tolerance: 8), !moving.contains(bodyID),
                       let body = session.workspace.bodies.first(where: { $0.id == bodyID }), let feature = AlignFeature.edge(edge, of: body) {
@@ -3215,11 +3233,40 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
                       let rim = AlignFeature.rim(of: hit.face, of: body, near: hit.point) {
                 // Another solid's round face: its nearer rim, rather than a plane behind it.
                 session.setAlignTo(rim)
-            } else if let reference = planeReference(at: point, committed: true) {
+            } else if let reference = planeReference(at: point, committed: true, skippingSketches: sketches) {
                 if case .face(let bodyID, _) = reference.source, moving.contains(bodyID) { return }
                 session.setAlignTo(.plane(reference))
             }
         }
+    }
+
+    /// The region of a sketch under the Pencil (of `sketches` only, when given), as committed,
+    /// in front of the solid face under it.
+    private func alignRegion(at point: CGPoint, over surface: SurfaceHit?, in sketches: Set<UUID>?) -> SketchProfile? {
+        var best: (profile: SketchProfile, depth: Double)?
+        for profile in session.workspace.visible.profiles where abs(simd_dot(viewDirection, profile.plane.normalAxis)) > 0.05 && !profile.isFaceArea {
+            if let sketches, !sketches.contains(session.sketchID(of: profile) ?? UUID()) { continue }
+            guard let local = pointOnPlane(point, plane: profile.plane), profile.contains(local) else { continue }
+            let depth = simd_dot(profile.plane.point(local), viewDirection)
+            if depth > best?.depth ?? -.infinity { best = (profile, depth) }
+        }
+        guard let best, best.depth >= (surface?.depth ?? -.infinity) - max(0.05, unitsPerPoint * 2) else { return nil }
+        return best.profile
+    }
+
+    /// The plane of a moving sketch, for a tap inside the box around its shapes.
+    private func alignSketchPlane(at point: CGPoint, in sketches: Set<UUID>) -> AlignFeature? {
+        for id in sketches {
+            guard let sketch = session.workspace.sketch(id), abs(simd_dot(viewDirection, sketch.plane.normalAxis)) > 0.05,
+                  let feature = AlignFeature.sketchPlane(sketch, shapes: session.workspace.shapes(in: id)),
+                  let local = pointOnPlane(point, plane: sketch.plane) else { continue }
+            let box = feature.outline.map { sketch.plane.coordinates(of: $0) }
+            let low = box.reduce(box[0]) { Point2(x: min($0.x, $1.x), y: min($0.y, $1.y)) }
+            let high = box.reduce(box[0]) { Point2(x: max($0.x, $1.x), y: max($0.y, $1.y)) }
+            let pad = unitsPerPoint * 10
+            if local.x >= low.x - pad, local.x <= high.x + pad, local.y >= low.y - pad, local.y <= high.y + pad { return feature }
+        }
+        return nil
     }
 
     /// Draft, Loft, Sweep, and Rib picks.
@@ -3274,16 +3321,16 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
         }
     }
 
-    /// Points Align can pick, with what each is: corners of the moving solids for From; for To,
-    /// corners of the other solids, sketch points, and the origin. Only points not hidden behind a
-    /// face are offered.
-    private func alignPoints(moving: Set<UUID>, from: Bool) -> [AlignFeature] {
-        let candidates = alignCandidates(moving: moving, from: from)
+    /// Points Align can pick, with what each is: corners of the moving solids and points of the
+    /// moving sketches for From; for To, corners of the other solids, the other sketches' points,
+    /// and the origin. Only points not hidden behind a face are offered.
+    private func alignPoints(moving: Set<UUID>, sketches: Set<UUID> = [], from: Bool) -> [AlignFeature] {
+        let candidates = alignCandidates(moving: moving, sketches: sketches, from: from)
         return zip(candidates, shownPoints(candidates.map(\.point))).filter(\.1).map(\.0)
     }
 
     /// Every point Align can pick, hidden or not.
-    private func alignCandidates(moving: Set<UUID>, from: Bool) -> [AlignFeature] {
+    private func alignCandidates(moving: Set<UUID>, sketches: Set<UUID> = [], from: Bool) -> [AlignFeature] {
         var result: [AlignFeature] = []
         for body in session.workspace.visible.bodies where moving.contains(body.id) == from {
             guard let render = solidRender(body), let solid = try? SolidKernel.solid(for: body) else { continue }
@@ -3292,19 +3339,17 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
             }
             result += (alignCornerCache[body.id]?.corners ?? []).map { AlignFeature.point($0, source: .vertex(body.id, $0)) }
         }
-        if !from {
-            for shape in session.workspace.visible.shapes {
-                result += AlignFeature.points(of: shape).map { AlignFeature.point($0, source: .sketchPoint(shape.id, $0)) }
-            }
-            result.append(.point(.zero, source: .origin))
+        for shape in session.workspace.visible.shapes where sketches.contains(shape.sketch ?? UUID()) == from {
+            result += AlignFeature.points(of: shape).map { AlignFeature.point($0, source: .sketchPoint(shape.id, $0)) }
         }
+        if !from { result.append(.point(.zero, source: .origin)) }
         return result
     }
 
     /// The nearest pickable point within 12 pt of the Pencil. Only the points that close are
     /// checked for being hidden, nearest first: an imported part has thousands of corners.
-    private func alignPoint(at point: CGPoint, moving: Set<UUID>, from: Bool) -> AlignFeature? {
-        alignCandidates(moving: moving, from: from)
+    private func alignPoint(at point: CGPoint, moving: Set<UUID>, sketches: Set<UUID> = [], from: Bool) -> AlignFeature? {
+        alignCandidates(moving: moving, sketches: sketches, from: from)
             .map { ($0, distance(project(SIMD3<Float>($0.point)), point)) }
             .filter { $0.1 < 12 }
             .sorted { $0.1 < $1.1 }
@@ -4016,7 +4061,7 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
             (center, axes) = frame
         } else { return nil }
         var canPivot = false
-        if case .body = target { canPivot = true }
+        switch target { case .body, .sketch: canPivot = true; default: break }
         // A shape (or a chain of them) moves along its sketch and turns about the sketch's normal only.
         switch target {
         case .shape, .shapes: return gizmo(center: center, axes: axes, canPivot: false, arrowAxes: [0, 1], arcAxes: [2])
@@ -4063,13 +4108,27 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
     /// Where a selected solid's widget center can snap to: its middle, corners, edge midpoints, and
     /// circle and face centers, and any point on an edge; the same places on the other visible
     /// solids (but not their middles); sketch points; and the origin. Only places not hidden behind
-    /// a face are offered.
+    /// a face are offered. A selected sketch's center snaps to its middle and its own points (where
+    /// it turns about) and to the same places on solids, other sketches, and the origin (where the
+    /// sketch moves to).
     func pivotSnaps() -> (points: [TransformPivot], edges: [[SIMD3<Double>]]) {
-        guard case .body(let id) = session.transformWidgetTarget,
-              let body = session.workspace.bodies.first(where: { $0.id == id }) else { return ([], []) }
-        // Its own snaps come first, so a corner it shares with another solid is its own.
-        var snaps = pivotSnaps(of: body)
-        for other in session.workspace.visible.bodies where other.id != id {
+        var snaps: (points: [TransformPivot], edges: [[SIMD3<Double>]])
+        var own: UUID?
+        switch session.transformWidgetTarget {
+        case .body(let id):
+            guard let body = session.workspace.bodies.first(where: { $0.id == id }) else { return ([], []) }
+            // Its own snaps come first, so a corner it shares with another solid is its own.
+            snaps = pivotSnaps(of: body)
+            own = id
+        case .sketch(let id):
+            guard let sketch = session.workspace.sketch(id), let middle = session.workspace.center(of: sketch) else { return ([], []) }
+            // Its middle and points come first, so a point it shares with something else is its own.
+            let points = TransformPivot.snaps(of: session.workspace.shapes(in: id))
+            snaps = ([TransformPivot(kind: .center, point: middle)] + zip(points, shownPoints(points.map(\.point))).filter(\.1).map(\.0), [])
+        default:
+            return ([], [])
+        }
+        for other in session.workspace.visible.bodies where other.id != own {
             let more = pivotSnaps(of: other)
             // Dropped on `.center` the widget goes back to this solid's middle, so another's is left out.
             snaps.points += more.points.filter { $0.kind != .center }
@@ -4246,25 +4305,7 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
 
     /// The visible sketches' line and arc ends, rectangle corners, points, and circle, arc,
     /// slot-end, and ellipse centers (a circle's axis is its plane's normal).
-    private func sketchPointSnaps() -> [TransformPivot] {
-        var points: [TransformPivot] = []
-        for shape in session.workspace.visible.shapes {
-            let normal = shape.plane.normalAxis
-            switch shape.kind {
-            case .line: points += [shape.start, shape.end].map { TransformPivot(kind: .point, point: shape.plane.point($0)) }
-            case .circle: points.append(TransformPivot(kind: .circleCenter, point: shape.plane.point(shape.start), direction: normal))
-            case .arc:
-                if let center = shape.arcCenter { points.append(TransformPivot(kind: .circleCenter, point: shape.plane.point(center), direction: normal)) }
-                points += [shape.start, shape.end].map { TransformPivot(kind: .point, point: shape.plane.point($0)) }
-            case .rectangle: points += shape.outline.map { TransformPivot(kind: .point, point: shape.plane.point($0)) }
-            case .slot: points += [shape.start, shape.end].map { TransformPivot(kind: .circleCenter, point: shape.plane.point($0), direction: normal) }
-            case .ellipse: points.append(TransformPivot(kind: .circleCenter, point: shape.plane.point(shape.start), direction: normal))
-            case .point: points.append(TransformPivot(kind: .point, point: shape.plane.point(shape.start)))
-            case .curve: break
-            }
-        }
-        return points
-    }
+    private func sketchPointSnaps() -> [TransformPivot] { TransformPivot.snaps(of: session.workspace.visible.shapes) }
 
     private func pivotSnap(at point: CGPoint, in snaps: (points: [TransformPivot], edges: [[SIMD3<Double>]])) -> TransformPivot? {
         if let nearest = snaps.points.map({ ($0, distance(project(SIMD3<Float>($0.point)), point)) }).filter({ $0.1 < 14 }).min(by: { $0.1 < $1.1 }) {
@@ -5238,7 +5279,7 @@ private struct SharedGeometry: @unchecked Sendable { let geometry: SCNGeometry; 
         if let draft = session.alignDraft, draft.step != .bodies, !(draft.step == .to && draft.from == nil) {
             // The points Align can pick right now, as small dots (corners, sketch points, the origin).
             let dots = UIBezierPath()
-            for feature in alignPoints(moving: Set(draft.bodies), from: draft.step == .from) {
+            for feature in alignPoints(moving: Set(draft.bodies), sketches: Set(draft.sketches), from: draft.step == .from) {
                 addDot(dots, at: project(SIMD3<Float>(feature.point)), size: 7)
             }
             dots.lineWidth = 1.5

@@ -133,4 +133,47 @@ final class AlignTests: XCTestCase {
         let round = try SolidKernel.solid(for: ball)
         XCTAssertNil(AlignFeature.rim(of: try XCTUnwrap(round.face(near: SIMD3(5, 0, 5))), of: ball, near: SIMD3(5, 0, 5)), "A sphere has no rim; its seam is not one")
     }
+
+    // MARK: Sketches (November 28, 2026)
+
+    /// A 20 × 10 rectangle sketch on Top at x 0…20, y 0…10, and its plane as Align's From.
+    func sketchPlane() throws -> (AlignFeature, Sketch) {
+        let sketch = Sketch(id: UUID(), plane: .top)
+        var rectangle = SketchShape(kind: .rectangle, plane: .top, start: .zero, end: .init(x: 20, y: 10))
+        rectangle.sketch = sketch.id
+        return (try XCTUnwrap(AlignFeature.sketchPlane(sketch, shapes: [rectangle])), sketch)
+    }
+
+    func assertNear(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertLessThan(simd_distance(a, b), 1e-6, "\(message): \(a) vs \(b)", file: file, line: line)
+    }
+
+    func testASketchLiesOnAFaceFacingTheSameWayCentered() throws {
+        let (from, _) = try sketchPlane()
+        XCTAssertTrue(from.liesOn)
+        assertNear(from.point, SIMD3(10, 5, 0), "The plane's middle is the middle of its shapes")
+        let plate = try box(50, 0, 70, 20, depth: 5), top = try face(plate, normal: .init(0, 0, 1))
+        let motion = try XCTUnwrap(Aligning.transform(from: from, to: top))
+        assertNear(motion.apply(point: from.point), SIMD3(60, 10, 5), "Centered on the plate's top")
+        assertNear(motion.apply(vector: SIMD3(0, 0, 1)), SIMD3(0, 0, 1), "Still facing up, not turned over as a solid's face would be")
+        assertNear(motion.apply(vector: SIMD3(0, 1, 0)), SIMD3(0, 1, 0), "On a floor it keeps its turn")
+        let flipped = try XCTUnwrap(Aligning.transform(from: from, to: top, flip: true))
+        assertNear(flipped.apply(vector: SIMD3(0, 0, 1)), SIMD3(0, 0, -1), "Flip turns it to face into the plate")
+    }
+
+    func testASketchStandsUprightOnAWall() throws {
+        let (from, _) = try sketchPlane()
+        let plate = try box(50, 0, 70, 20, depth: 5), side = try face(plate, normal: .init(1, 0, 0))
+        let motion = try XCTUnwrap(Aligning.transform(from: from, to: side))
+        assertNear(motion.apply(point: from.point), SIMD3(70, 10, 2.5), "Centered on the side")
+        assertNear(motion.apply(vector: SIMD3(0, 0, 1)), SIMD3(1, 0, 0), "Facing out of the side")
+        assertNear(motion.apply(vector: SIMD3(0, 1, 0)), SIMD3(0, 0, 1), "Its up is up the wall")
+        assertNear(motion.apply(vector: SIMD3(1, 0, 0)), SIMD3(0, 1, 0), "So it reads left to right from in front of the wall")
+        let turned = try XCTUnwrap(Aligning.transform(from: from, to: side, angle: 90))
+        assertNear(turned.apply(vector: SIMD3(0, 1, 0)), SIMD3(0, -1, 0), "The angle still turns it about the wall's normal")
+        // A solid's face still meets the wall face to face.
+        let cube = try box(0, 0, 10, 10, depth: 10), bottom = try face(cube, normal: .init(0, 0, -1))
+        let meets = try XCTUnwrap(Aligning.transform(from: bottom, to: side))
+        assertNear(meets.apply(vector: SIMD3(0, 0, -1)), SIMD3(-1, 0, 0), "Normals opposite for solids")
+    }
 }

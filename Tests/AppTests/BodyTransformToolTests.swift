@@ -319,19 +319,101 @@ import simd
         XCTAssertEqual(session.workspace, moved, "The move is one undo step")
     }
 
-    func testSketchWidgetCenterDoesNotMove() throws {
-        let session = ModelingSession(inMemory: true)
-        session.addShape(.init(kind: .rectangle, plane: .top, start: .init(x: -30, y: -20), end: .init(x: 30, y: 20)))
-        session.select(.sketch(try XCTUnwrap(session.workspace.sketches.first?.id)))
-        let controller = CanvasController(session: session)
-        controller.loadViewIfNeeded()
-        controller.view.frame = CGRect(x: 0, y: 0, width: 1180, height: 820)
-        controller.view.layoutIfNeeded()
+    /// The box, with a 20 × 20 square sketch on Top at x 80…100, y 40…60, selected as a whole.
+    func sketchScene() throws -> (ModelingSession, CanvasController, UUID) {
+        let (session, controller) = boxScene()
+        session.beginSketch(); session.pickPlane(.top)
+        session.addShape(.init(kind: .rectangle, plane: .top, start: .init(x: 80, y: 40), end: .init(x: 100, y: 60)))
+        session.exitSketch()
+        let id = try XCTUnwrap(session.workspace.shapes.last?.sketch)
+        XCTAssertEqual(session.workspace.shapes(in: id).count, 1, "The square is a sketch of its own")
+        XCTAssertEqual(session.selection, .sketch(id))
+        session.requestCamera(.reset)
         controller.refresh()
+        return (session, controller, id)
+    }
+
+    func square(_ session: ModelingSession, _ id: UUID) throws -> (min: SIMD3<Double>, max: SIMD3<Double>) {
+        let points = session.workspace.shapes(in: id).flatMap { shape in shape.outline.map { shape.plane.point($0) } }
+        let first = try XCTUnwrap(points.first)
+        return (points.reduce(first, simd_min), points.reduce(first, simd_max))
+    }
+
+    func testSketchCenterOnItsOwnCornerTurnsTheSketchAboutIt() throws {
+        let (session, controller, id) = try sketchScene()
+        let before = session.workspace
+        XCTAssertTrue(try XCTUnwrap(controller.transformWidget()).canPivot, "A whole sketch's center moves too")
+        try movePivot(controller, to: SIMD3(100, 60, 0))
+        let pivot = try XCTUnwrap(session.transformPivot)
+        XCTAssertEqual(pivot.kind, .point)
+        XCTAssertLessThan(simd_distance(pivot.center, SIMD3(100, 60, 0)), 1e-6)
+        XCTAssertEqual(session.workspace, before, "Its own corner only places the center")
+        XCTAssertEqual(session.selection, .sketch(id))
+
         let widget = try XCTUnwrap(controller.transformWidget())
-        XCTAssertFalse(widget.canPivot, "Only solids get a movable center")
+        let arc = try XCTUnwrap(widget.arcs.first { $0.axis == 2 })
+        drag(controller, from: arc.points[6], to: arc.points[12])
+        XCTAssertTrue(session.applyDimension(90, target: .transformAngle))
+        let turned = try square(session, id)
+        XCTAssertEqual(turned.min.x, 100, accuracy: 1e-6, "A quarter turn about the corner at (100, 60)")
+        XCTAssertEqual(turned.max.x, 120, accuracy: 1e-6)
+        XCTAssertEqual(turned.min.y, 40, accuracy: 1e-6)
+        XCTAssertEqual(turned.max.y, 60, accuracy: 1e-6)
+        XCTAssertLessThan(simd_distance(try XCTUnwrap(session.transformPivot).center, SIMD3(100, 60, 0)), 1e-6, "The center stays on the corner")
+        session.undo()
+        XCTAssertNil(session.transformPivot)
+        XCTAssertEqual(session.workspace, before)
+    }
+
+    func testSketchCenterDroppedOnASolidsCornerMovesTheSketchThere() throws {
+        let (session, controller, id) = try sketchScene()
+        let box = session.workspace.bodies[0]
+        // First onto its own corner, then onto the box's top corner: that corner of the square lands there.
+        try movePivot(controller, to: SIMD3(80, 40, 0))
+        XCTAssertEqual(session.transformPivot?.kind, .point)
+        let placed = session.workspace
+        let widget = try XCTUnwrap(controller.transformWidget())
+        let corner = controller.project(SIMD3(30, 20, 20))
         controller.pencilBegan(at: widget.center)
-        XCTAssertFalse(session.isDraggingPivot)
-        controller.pencilEnded(at: widget.center, cancelled: true)
+        XCTAssertTrue(session.isDraggingPivot)
+        controller.pencilMoved(to: CGPoint(x: (widget.center.x + corner.x) / 2, y: (widget.center.y + corner.y) / 2))
+        controller.pencilMoved(to: corner)
+        XCTAssertEqual(session.snapLabel, "Corner")
+        XCTAssertEqual(session.workspace, placed, "A preview until Pencil lifts")
+        let preview = session.visibleWorkspace.shapes.first { $0.sketch == id }
+        XCTAssertEqual(try XCTUnwrap(preview).plane.origin.z, 20, accuracy: 1e-6, "The preview follows")
+        controller.refresh()
+        attach(controller, "Dragging a sketch's corner onto a solid's corner")
+        controller.pencilEnded(at: corner, cancelled: false)
+        controller.refresh()
+
+        let moved = try square(session, id)
+        XCTAssertEqual(moved.min.x, 30, accuracy: 1e-6, "Its corner at (80, 40, 0) is now at the box's corner (30, 20, 20)")
+        XCTAssertEqual(moved.max.x, 50, accuracy: 1e-6)
+        XCTAssertEqual(moved.min.y, 20, accuracy: 1e-6)
+        XCTAssertEqual(moved.max.y, 40, accuracy: 1e-6)
+        XCTAssertEqual(moved.min.z, 20, accuracy: 1e-6)
+        XCTAssertEqual(moved.max.z, 20, accuracy: 1e-6, "Still flat, on the box's top")
+        XCTAssertEqual(session.workspace.bodies[0], box, "The box stays put")
+        XCTAssertEqual(session.selection, .sketch(id))
+        let pivot = try XCTUnwrap(session.transformPivot, "The center stays on the square's corner")
+        XCTAssertLessThan(simd_distance(pivot.center, SIMD3(30, 20, 20)), 1e-6)
+        attach(controller, "Sketch moved onto the solid's corner")
+        session.undo()
+        XCTAssertEqual(session.workspace, placed, "The move is one undo step")
+    }
+
+    func testCreateCopyPutsACopyOfTheSketchWhereItsMiddleIsDropped() throws {
+        let (session, controller, id) = try sketchScene()
+        session.transformCopies = true
+        try movePivot(controller, to: SIMD3(-30, -20, 20))
+        XCTAssertEqual(try square(session, id).min.x, 80, accuracy: 1e-6, "The original stays")
+        guard case .sketch(let copy) = session.selection else { return XCTFail("The copy is selected") }
+        XCTAssertNotEqual(copy, id)
+        let placed = try square(session, copy)
+        XCTAssertEqual((placed.min.x + placed.max.x) / 2, -30, accuracy: 1e-6, "The copy's middle is on the box's corner")
+        XCTAssertEqual((placed.min.y + placed.max.y) / 2, -20, accuracy: 1e-6)
+        XCTAssertEqual(placed.min.z, 20, accuracy: 1e-6)
+        XCTAssertNil(session.transformPivot, "Its middle was the center, so it stays at the copy's middle")
     }
 }
