@@ -1,5 +1,6 @@
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
+import CoreImage
 
 /// Show Touches: a mark at every finger contact and a drawn Apple Pencil at every Pencil contact, leaning the way the
 /// real one leans, drawn inside the app's own windows so that screen recordings show where the screen was touched.
@@ -525,6 +526,99 @@ enum PencilFigure {
     }
 }
 
+/// The drawn Pencil and its blurred shadow as pictures, rendered once per display scale and shared by every layer that
+/// shows them. A drag only turns and moves them; drawn as shape, gradient, and mask layers instead, the life-size
+/// Pencil was rendered again off screen on every frame, which made dragging over a busy canvas choppy.
+@MainActor enum PencilArt {
+    /// Room around the figure for its outline's antialiased edge, and for the shadow's blur.
+    static let pencilPadding: CGFloat = 3
+    static var shadowPadding: CGFloat { TouchHighlightStyle.pencilShadowBlur * 2 }
+    private static var pencils: [CGFloat: CGImage] = [:]
+    private static var shadows: [CGFloat: CGImage] = [:]
+
+    /// The picture's frame in the figure's own coordinates (tip at the origin, barrel along +x).
+    static func frame(padding: CGFloat) -> CGRect {
+        PencilFigure.outline.boundingBoxOfPath.insetBy(dx: -padding, dy: -padding).integral
+    }
+
+    /// A white barrel, round in section (shaded toward one rim, a slight reflection on the other) with a brighter
+    /// flat side, a frosted nib with a fine seam, a round cap end, and a faint outline. Neutral white and gray, like
+    /// the real Pencil; the layer showing it is slightly see-through.
+    static func pencil(scale: CGFloat) -> CGImage? {
+        if let made = pencils[scale] { return made }
+        let style = TouchHighlightStyle.self
+        let shade = { (alpha: CGFloat) in UIColor.black.withAlphaComponent(alpha).cgColor }
+        let image = render(frame: frame(padding: pencilPadding), scale: scale) { context in
+            let width = style.pencilWidth
+            context.addPath(PencilFigure.outline)
+            context.setFillColor(UIColor.white.cgColor)
+            context.fillPath()
+            // Across the barrel from the shaded rim: soft shade easing off, the bright flat side, then a lighter rim.
+            let alphas: [CGFloat] = [0.36, 0.27, 0.19, 0.11, 0.03, 0, 0, 0.03, 0.06, 0.16]
+            let locations: [CGFloat] = [0, 0.07, 0.18, 0.28, 0.34, 0.4, 0.82, 0.88, 0.95, 1]
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                         colors: alphas.map(shade) as CFArray, locations: locations) {
+                context.saveGState()
+                context.addPath(PencilFigure.outline)
+                context.clip()
+                context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: -width / 2), end: CGPoint(x: 0, y: width / 2),
+                                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                context.restoreGState()
+            }
+            context.setLineWidth(style.pencilOutlineWidth)
+            context.setLineJoin(.round)
+            context.addPath(PencilFigure.flat)
+            context.setFillColor(UIColor.white.withAlphaComponent(0.55).cgColor)
+            context.setStrokeColor(shade(0.07))
+            context.drawPath(using: .fillStroke)
+            context.addPath(PencilFigure.nib)
+            context.setFillColor(shade(style.pencilNibAlpha))
+            context.fillPath()
+            context.addPath(PencilFigure.seam)
+            context.setLineWidth(style.pencilOutlineWidth * 1.4)
+            context.setStrokeColor(shade(style.pencilSeamAlpha))
+            context.strokePath()
+            context.addPath(PencilFigure.outline)
+            context.setLineWidth(style.pencilOutlineWidth)
+            context.setStrokeColor(shade(style.pencilOutlineAlpha))
+            context.strokePath()
+        }
+        pencils[scale] = image
+        return image
+    }
+
+    /// The Pencil's silhouette in `color`, blurred by `pencilShadowBlur`.
+    static func shadow(scale: CGFloat, color: CGColor) -> CGImage? {
+        if let made = shadows[scale] { return made }
+        let silhouette = render(frame: frame(padding: shadowPadding), scale: scale) { context in
+            context.addPath(PencilFigure.outline)
+            context.setFillColor(color)
+            context.fillPath()
+        }
+        guard let silhouette else { return nil }
+        let input = CIImage(cgImage: silhouette)
+        let blurred = input.clampedToExtent()
+            .applyingGaussianBlur(sigma: Double(TouchHighlightStyle.pencilShadowBlur * scale / 2))
+            .cropped(to: input.extent)
+        let image = CIContext().createCGImage(blurred, from: input.extent)
+        shadows[scale] = image
+        return image
+    }
+
+    /// Draws in the figure's coordinates into a transparent bitmap covering `frame`.
+    private static func render(frame: CGRect, scale: CGFloat, draw: (CGContext) -> Void) -> CGImage? {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = false
+        format.preferredRange = .standard
+        return UIGraphicsImageRenderer(size: frame.size, format: format).image { renderer in
+            let context = renderer.cgContext
+            context.translateBy(x: -frame.minX, y: -frame.minY)
+            draw(context)
+        }.cgImage
+    }
+}
+
 /// Watches every touch in its window and never takes part in recognition: it stays in `.possible`,
 /// so it cannot win, block, delay, or cancel anything.
 @MainActor final class TouchObserver: UIGestureRecognizer {
@@ -772,7 +866,7 @@ enum PencilFigure {
                 + String(format: "  fix %.0f°", model.hoverAzimuthCorrection * 180 / .pi)
             showAngles(in: attachment.host)
         }
-        redraw(at: now)
+        scheduleRedraw()
     }
 
     /// The learned hover direction corrections, one per interface orientation, kept between launches so the first
@@ -783,16 +877,18 @@ enum PencilFigure {
         String(window.windowScene?.effectiveGeometry.interfaceOrientation.rawValue ?? 0)
     }
 
+    /// Read from user defaults once, not on every touch and hover event.
+    private lazy var hoverCorrections: [String: Double] =
+        UserDefaults.standard.dictionary(forKey: Self.hoverCorrectionsKey) as? [String: Double] ?? [:]
+
     private func hoverCorrection(in window: UIWindow) -> CGFloat {
-        let stored = UserDefaults.standard.dictionary(forKey: Self.hoverCorrectionsKey) as? [String: Double]
-        return CGFloat(stored?[Self.orientationKey(window)] ?? 0)
+        CGFloat(hoverCorrections[Self.orientationKey(window)] ?? 0)
     }
 
     private func keepHoverCorrection(in window: UIWindow, was previous: CGFloat) {
         guard model.hoverAzimuthCorrection != previous else { return }
-        var stored = UserDefaults.standard.dictionary(forKey: Self.hoverCorrectionsKey) as? [String: Double] ?? [:]
-        stored[Self.orientationKey(window)] = Double(model.hoverAzimuthCorrection)
-        UserDefaults.standard.set(stored, forKey: Self.hoverCorrectionsKey)
+        hoverCorrections[Self.orientationKey(window)] = Double(model.hoverAzimuthCorrection)
+        UserDefaults.standard.set(hoverCorrections, forKey: Self.hoverCorrectionsKey)
     }
 
     private static func reading(_ pose: TouchHighlightModel.Pose) -> String {
@@ -823,10 +919,8 @@ enum PencilFigure {
 
     func hoverEnded() {
         guard isEnabled else { return }
-        let now = CACurrentMediaTime()
-        model.hoverEnded(time: now)
-        redraw(at: now)
-        startDisplayLink()
+        model.hoverEnded(time: CACurrentMediaTime())
+        scheduleRedraw()
     }
 
     // MARK: Touches
@@ -841,7 +935,6 @@ enum PencilFigure {
             if attachment.host.superlayer !== window.layer { window.layer.addSublayer(attachment.host) }
             CATransaction.commit()
         }
-        var latest = CACurrentMediaTime()
         let correction = hoverCorrection(in: window)
         model.hoverAzimuthCorrection = correction
         defer { keepHoverCorrection(in: window, was: correction) }
@@ -855,7 +948,6 @@ enum PencilFigure {
             let key = ObjectIdentifier(touch), point = touch.preciseLocation(in: window), time = touch.timestamp
             let pose = touch.type == .pencil
                 ? TouchHighlightModel.Pose(azimuth: touch.azimuthAngle(in: window), altitude: touch.altitudeAngle) : nil
-            latest = time
             if Self.showsAngles, let pose, phase == .began || phase == .moved {
                 touchReading = "Touch  " + Self.reading(pose)
                 showAngles(in: attachment.host)
@@ -874,8 +966,7 @@ enum PencilFigure {
             default: break
             }
         }
-        redraw(at: latest)
-        if !model.marks.isEmpty { startDisplayLink() }
+        scheduleRedraw()
     }
 
     /// Ends contacts the window's observer no longer tracks (it reset without delivering their end).
@@ -888,7 +979,7 @@ enum PencilFigure {
             contactWindows[key] = nil
             model.ended(key: key, cancelled: true, time: now)
         }
-        redraw(at: now)
+        scheduleRedraw()
     }
 
     private func clearMarks() {
@@ -943,11 +1034,22 @@ enum PencilFigure {
 
     var isAnimating: Bool { displayLink != nil }
 
+    /// Touch and hover events only update the model; the marks are drawn once per frame here. Drawing on every event
+    /// as well committed the layer tree to the render server twice a frame during a drag. The link keeps running
+    /// briefly after the last event, so a moving hover does not start and stop it every frame.
+    private func scheduleRedraw() {
+        lastActivity = CACurrentMediaTime()
+        startDisplayLink()
+    }
+
+    private var lastActivity: TimeInterval = 0
+    private static let idleLinger: TimeInterval = 0.3
+
     @objc private func step(_ link: CADisplayLink) {
         let now = CACurrentMediaTime()
-        let remaining = model.tick(time: now)
+        let animating = model.tick(time: now)
         redraw(at: now)
-        if !remaining { stopDisplayLink() }
+        if !animating && now - lastActivity > Self.idleLinger { stopDisplayLink() }
     }
 
     private func redraw(at time: TimeInterval) {
@@ -975,7 +1077,7 @@ enum PencilFigure {
                                                            viewer: PencilFigure.viewer(from: mark.point, in: bounds))
                     pencil.transform = PencilFigure.bodyTransform(placement)
                     shadow.setAffineTransform(PencilFigure.shadowTransform(placement))
-                    shadow.shadowOpacity = TouchHighlightStyle.pencilShadowOpacity * Float(PencilFigure.shadowStrength(placement))
+                    shadow.opacity = TouchHighlightStyle.pencilShadowOpacity * Float(PencilFigure.shadowStrength(placement))
                 }
             }
         }
@@ -990,7 +1092,7 @@ enum PencilFigure {
                                                        viewer: PencilFigure.viewer(from: hover.point, in: bounds))
                 hoverLayers.pencil.transform = PencilFigure.bodyTransform(placement)
                 hoverLayers.shadow.setAffineTransform(PencilFigure.shadowTransform(placement))
-                hoverLayers.shadow.shadowOpacity = style.pencilShadowOpacity * Float(PencilFigure.shadowStrength(placement))
+                hoverLayers.shadow.opacity = style.pencilShadowOpacity * Float(PencilFigure.shadowStrength(placement))
                 hoverLayers.dot.opacity = Float((1 - hover.height) * style.hoverDotAlpha)
             }
         }
@@ -1003,8 +1105,10 @@ enum PencilFigure {
         let container = CALayer()
         container.actions = Self.noActions
         container.bounds = .zero
+        // Its strength applies to each part on its own, so fading or hovering needs no off-screen pass.
+        container.allowsGroupOpacity = false
         container.opacity = 0
-        let shadow = makePencilShadow()
+        let shadow = makePencilShadow(scale: host.contentsScale)
         let dot = CAShapeLayer()
         dot.actions = Self.noActions
         dot.path = Self.circle(diameter: style.hoverDotDiameter)
@@ -1031,6 +1135,8 @@ enum PencilFigure {
         let container = CALayer()
         container.actions = Self.noActions
         container.bounds = .zero
+        // Its strength applies to each part on its own, so fading or hovering needs no off-screen pass.
+        container.allowsGroupOpacity = false
 
         let tail = CAShapeLayer()
         tail.actions = Self.noActions
@@ -1068,7 +1174,7 @@ enum PencilFigure {
             tail.strokeColor = violet.withAlphaComponent(style.pencilTailAlpha).cgColor
             tail.lineWidth = style.pencilTailWidth
             // On the glass: the shadow, then the ripple and the ring at the contact; the Pencil stands above them.
-            let shadow = makePencilShadow()
+            let shadow = makePencilShadow(scale: host.contentsScale)
             container.addSublayer(shadow)
             container.addSublayer(ripple)
             // The ring's outer edge is the diameter, so each stroke is inset by half its width.
@@ -1113,82 +1219,33 @@ enum PencilFigure {
         return made
     }
 
-    /// The Pencil lying flat with its tip on the anchor, life-size: a white barrel, round in section (shaded toward one
-    /// rim, a slight reflection on the other) with a brighter flat side, a frosted nib with a fine seam, a round cap
-    /// end, and a faint outline, all slightly see-through. Neutral white and gray, like the real Pencil.
-    /// `bodyTransform` turns and raises it.
+    /// The drawn Pencil: one layer showing the shared pre-rendered picture (`PencilArt`), its anchor on the tip so
+    /// `bodyTransform` turns and raises it about the contact. Turning a picture costs the compositor next to nothing.
     private func makePencil(scale: CGFloat) -> CALayer {
-        let style = TouchHighlightStyle.self
-        let length = style.pencilLength, width = style.pencilWidth
-        let shade = { (alpha: CGFloat) in UIColor.black.withAlphaComponent(alpha).cgColor }
-        let pencil = CALayer()
-        pencil.actions = Self.noActions
-        // Bounds around the figure with the anchor exactly on the tip, so transforms turn it about the contact.
-        pencil.bounds = CGRect(x: 0, y: -width, width: length + 2, height: width * 2)
-        pencil.anchorPoint = CGPoint(x: 0, y: 0.5)
-        pencil.position = .zero
-        pencil.opacity = style.pencilBodyOpacity
-        pencil.allowsGroupOpacity = true
-
-        let barrel = CAShapeLayer()
-        barrel.path = PencilFigure.outline
-        barrel.fillColor = UIColor.white.cgColor
-
-        // Across the barrel from the shaded rim: soft shade easing off, the bright flat side, then a lighter rim.
-        let shading = CAGradientLayer()
-        shading.frame = CGRect(x: 0, y: -width / 2, width: length, height: width)
-        shading.colors = [0.36, 0.27, 0.19, 0.11, 0.03, 0, 0, 0.03, 0.06, 0.16].map(shade)
-        shading.locations = [0, 0.07, 0.18, 0.28, 0.34, 0.4, 0.82, 0.88, 0.95, 1]
-        shading.startPoint = CGPoint(x: 0.5, y: 0)
-        shading.endPoint = CGPoint(x: 0.5, y: 1)
-        let shadingMask = CAShapeLayer()
-        var toShading = CGAffineTransform(translationX: 0, y: width / 2)
-        shadingMask.path = PencilFigure.outline.copy(using: &toShading)
-        shading.mask = shadingMask
-
-        // The flat side: brighter than the round barrel beside it, with faint edges.
-        let flat = CAShapeLayer()
-        flat.path = PencilFigure.flat
-        flat.fillColor = UIColor.white.withAlphaComponent(0.55).cgColor
-        flat.strokeColor = shade(0.07)
-        flat.lineWidth = style.pencilOutlineWidth
-
-        let nib = CAShapeLayer()
-        nib.path = PencilFigure.nib
-        nib.fillColor = shade(style.pencilNibAlpha)
-
-        let seam = CAShapeLayer()
-        seam.path = PencilFigure.seam
-        seam.fillColor = nil
-        seam.strokeColor = shade(style.pencilSeamAlpha)
-        seam.lineWidth = style.pencilOutlineWidth * 1.4
-
-        let outline = CAShapeLayer()
-        outline.path = PencilFigure.outline
-        outline.fillColor = nil
-        outline.strokeColor = shade(style.pencilOutlineAlpha)
-        outline.lineWidth = style.pencilOutlineWidth
-        outline.lineJoin = .round
-
-        for layer in [barrel, shading, flat, nib, seam, outline] as [CALayer] {
-            layer.actions = Self.noActions
-            layer.contentsScale = scale
-            pencil.addSublayer(layer)
-        }
+        let frame = PencilArt.frame(padding: PencilArt.pencilPadding)
+        let pencil = Self.artLayer(frame: frame, scale: scale)
+        pencil.contents = PencilArt.pencil(scale: scale)
+        pencil.opacity = TouchHighlightStyle.pencilBodyOpacity
         return pencil
     }
 
-    private func makePencilShadow() -> CALayer {
-        let style = TouchHighlightStyle.self
-        let shadow = CALayer()
-        shadow.actions = Self.noActions
-        shadow.bounds = .zero
-        shadow.shadowPath = PencilFigure.outline
-        shadow.shadowColor = ink.cgColor
-        shadow.shadowOpacity = 0 // set by height on each redraw
-        shadow.shadowRadius = style.pencilShadowBlur
-        shadow.shadowOffset = .zero
+    /// The Pencil's shadow: the shared pre-blurred picture, its strength set by height on each redraw.
+    private func makePencilShadow(scale: CGFloat) -> CALayer {
+        let shadow = Self.artLayer(frame: PencilArt.frame(padding: PencilArt.shadowPadding), scale: scale)
+        shadow.contents = PencilArt.shadow(scale: scale, color: ink.cgColor)
+        shadow.opacity = 0
         return shadow
+    }
+
+    /// A layer sized to a picture of the figure, anchored on the tip (the figure's origin).
+    private static func artLayer(frame: CGRect, scale: CGFloat) -> CALayer {
+        let layer = CALayer()
+        layer.actions = noActions
+        layer.bounds = CGRect(origin: .zero, size: frame.size)
+        layer.anchorPoint = CGPoint(x: -frame.minX / frame.width, y: -frame.minY / frame.height)
+        layer.position = .zero
+        layer.contentsScale = scale
+        return layer
     }
 
     private static func circle(diameter: CGFloat) -> CGPath {

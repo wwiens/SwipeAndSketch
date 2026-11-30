@@ -255,6 +255,19 @@ import XCTest
         XCTAssertTrue(PencilFigure.outline.boundingBoxOfPath.contains(PencilFigure.flat.boundingBoxOfPath), "The flat side is on the barrel")
     }
 
+    func testPencilPicturesAreRenderedOnceAndCoverTheFigure() throws {
+        let pencil = try XCTUnwrap(PencilArt.pencil(scale: 2))
+        XCTAssertTrue(pencil === PencilArt.pencil(scale: 2), "Rendered once and shared")
+        let frame = PencilArt.frame(padding: PencilArt.pencilPadding)
+        XCTAssertEqual(pencil.width, Int(frame.width * 2))
+        XCTAssertEqual(pencil.height, Int(frame.height * 2))
+        XCTAssertTrue(frame.contains(PencilFigure.outline.boundingBoxOfPath), "Room for the whole figure and its edge")
+        XCTAssertLessThan(frame.minX, 0, "The tip is inside the picture, not on its edge")
+        let shadow = try XCTUnwrap(PencilArt.shadow(scale: 2, color: UIColor.black.cgColor))
+        XCTAssertTrue(shadow === PencilArt.shadow(scale: 2, color: UIColor.black.cgColor))
+        XCTAssertGreaterThan(shadow.width, pencil.width, "Room for the blur")
+    }
+
     func testBarrelIsSeenFromThePersonHoldingIt() {
         let bounds = CGRect(x: 0, y: 0, width: 1376, height: 1032)
         let tip = CGPoint(x: bounds.midX, y: bounds.midY)
