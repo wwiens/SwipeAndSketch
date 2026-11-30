@@ -40,6 +40,8 @@ struct HomeView: View {
     @State private var showQuickStart = false
     /// Start a Blank Project waits for the quick start to close before asking where to save.
     @State private var blankAfterQuickStart = false
+    /// Notes for this build the user hasn't seen yet; empty once shown.
+    @State private var whatsNew: [WhatsNewRelease] = []
 
     var body: some View {
         HStack(spacing: 0) {
@@ -77,14 +79,25 @@ struct HomeView: View {
             QuickStartView(startBlank: { blankAfterQuickStart = true; showQuickStart = false }) { showQuickStart = false }
                 .presentationSizing(.form)
         }
+        .sheet(isPresented: Binding(get: { !whatsNew.isEmpty }, set: { if !$0 { closeWhatsNew() } })) {
+            WhatsNewView(releases: whatsNew) { closeWhatsNew() }.presentationSizing(.form)
+        }
         .onAppear {
             recents.refresh(); recents.watchDocuments()
-            if QuickStartView.showsOnLaunch { showQuickStart = true }
+            let quickStart = QuickStartView.showsOnLaunch
+            if quickStart { showQuickStart = true }
+            whatsNew = WhatsNew.onLaunch(quickStartShows: quickStart)
         }
         // Projects may have changed in Files meanwhile (the Files section here, or the Files app).
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in recents.refresh() }
         .onChange(of: model.section) { _, section in if section == .home { recents.refresh() } }
         .task { thumbnails.load(TemplateCatalog.all) }
+    }
+
+    /// Closed by Continue or a swipe down; either way those notes are seen.
+    private func closeWhatsNew() {
+        WhatsNew.markSeen(whatsNew)
+        whatsNew = []
     }
 
     // MARK: Rail

@@ -10,6 +10,7 @@ private let violet = Color("ss-violet")
 struct AboutView: View {
     var onDone: () -> Void
     @State private var showQuickStart = false
+    @State private var showWhatsNew = false
     @State private var showPurchases = false
 
     static let repository = URL(string: "https://github.com/wwiens/SwipeAndSketch")
@@ -62,6 +63,8 @@ struct AboutView: View {
                     Text("The assistant uses \(AIProvider.offeredNames) with your own API key in Settings. It needs an internet connection and bills usage to your API account with that company. Modeling works offline; the walkthroughs in help need a connection.")
                 }
                 Section("Help and privacy") {
+                    Button { showWhatsNew = true } label: { Text("What's New").foregroundStyle(violet) }
+                        .accessibilityIdentifier("about.whatsNew")
                     Button { showQuickStart = true } label: { Text("Quick Start").foregroundStyle(violet) }
                         .accessibilityIdentifier("about.quickStart")
                     if let support = Self.support {
@@ -101,6 +104,9 @@ struct AboutView: View {
             .navigationTitle("About").navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showQuickStart) {
                 QuickStartView(startBlank: nil) { showQuickStart = false }.presentationSizing(.form).preferredColorScheme(.light)
+            }
+            .sheet(isPresented: $showWhatsNew) {
+                WhatsNewView(releases: WhatsNew.releases) { showWhatsNew = false }.presentationSizing(.form)
             }
             .sheet(isPresented: $showPurchases) {
                 PurchaseView(access: .shared) { showPurchases = false }.presentationSizing(.page)

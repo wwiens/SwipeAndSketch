@@ -543,6 +543,29 @@ import XCTest
         XCTAssertEqual(app.textFields.firstMatch.value as? String, "Untitled Project")
     }
 
+    func testWhatsNewShowsOverHomeAndComesBackFromAbout() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing-documents", "--whats-new"]
+        app.launch()
+        let title = app.staticTexts["whatsnew.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["WORKS DIFFERENTLY"].exists, "Changes to how tools work come first")
+        XCTAssertTrue(app.staticTexts["NEW"].exists)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "What's New"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["whatsnew.done"].tap()
+        XCTAssertFalse(title.waitForExistence(timeout: 2), "Continue closes it")
+        // About shows it again.
+        app.buttons["home.about"].tap()
+        let aboutWhatsNew = app.buttons["about.whatsNew"]
+        for _ in 0..<6 where !(aboutWhatsNew.exists && aboutWhatsNew.isHittable) { app.swipeUp() }
+        aboutWhatsNew.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        app.buttons["whatsnew.done"].tap()
+        XCTAssertFalse(title.waitForExistence(timeout: 2))
+    }
+
     func testAboutExplainsAvailabilityAndExperimentalSupport() {
         continueAfterFailure = false
         let app = app(arguments: ["--ui-testing-solid"])

@@ -103,6 +103,7 @@
 		9CCA122BC4CC42B0975EC4B6 /* Tests/AppTests/CanvasTestCase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70D89F7260FC43398FA92293 /* Tests/AppTests/CanvasTestCase.swift */; };
 		A1305287E5104052AC7EDEC4 /* SwipeAndSketch/App/AssistantController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 536FF5084800478C995C2369 /* SwipeAndSketch/App/AssistantController.swift */; };
 		A1B2C3D4E5F6071829300001 /* SwipeAndSketch/App/AboutView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071829300002 /* SwipeAndSketch/App/AboutView.swift */; };
+		F1A7E5A70000000000000001 /* SwipeAndSketch/App/WhatsNew.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A7E5A70000000000000002 /* SwipeAndSketch/App/WhatsNew.swift */; };
 		A1CAD0010000000000000001 /* Benchmarks/AICAD/Harness/Eval/Sources/AssistantEval/Benchmarks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1CAD0010000000000000011 /* Benchmarks/AICAD/Harness/Eval/Sources/AssistantEval/Benchmarks.swift */; };
 		A1CAD0010000000000000002 /* Benchmarks/AICAD/Harness/AICADBenchmarkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1CAD0010000000000000012 /* Benchmarks/AICAD/Harness/AICADBenchmarkTests.swift */; };
 		A1CAD0020000000000000001 /* SwipeAndSketch/Core/AssistantRequirements.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1CAD0020000000000000011 /* SwipeAndSketch/Core/AssistantRequirements.swift */; };
@@ -127,6 +128,7 @@
 		ACCE55140000000000000002 /* SwipeAndSketch/App/AppAccessStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACCE55140000000000000012 /* SwipeAndSketch/App/AppAccessStore.swift */; };
 		ACCE55140000000000000003 /* SwipeAndSketch/App/PurchaseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACCE55140000000000000013 /* SwipeAndSketch/App/PurchaseView.swift */; };
 		ACCE55140000000000000004 /* Tests/AppTests/PurchaseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACCE55140000000000000014 /* Tests/AppTests/PurchaseTests.swift */; };
+		F1A7E5A70000000000000003 /* Tests/AppTests/WhatsNewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A7E5A70000000000000004 /* Tests/AppTests/WhatsNewTests.swift */; };
 		7A0C4E5100000000000000B1 /* Tests/AppTests/TouchHighlightTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A0C4E5100000000000000B2 /* Tests/AppTests/TouchHighlightTests.swift */; };
 		7A0C4E5100000000000000B3 /* Tests/AppTests/ProviderAssistantTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A0C4E5100000000000000B4 /* Tests/AppTests/ProviderAssistantTests.swift */; };
 		7A0C4E51000000000000D7A1 /* Tests/AppTests/DesignHarnessProviderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A0C4E51000000000000D7A2 /* Tests/AppTests/DesignHarnessProviderTests.swift */; };
@@ -316,6 +318,7 @@
 		9B478F678A1C30B4989CFFAE /* Tests/AppTests/BodyTransformToolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AppTests/BodyTransformToolTests.swift; sourceTree = SOURCE_ROOT; };
 		9E65A6987E10939F88B18A9E /* Tests/AppTests/FinishToolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AppTests/FinishToolTests.swift; sourceTree = SOURCE_ROOT; };
 		A1B2C3D4E5F6071829300002 /* SwipeAndSketch/App/AboutView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeAndSketch/App/AboutView.swift; sourceTree = SOURCE_ROOT; };
+		F1A7E5A70000000000000002 /* SwipeAndSketch/App/WhatsNew.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeAndSketch/App/WhatsNew.swift; sourceTree = SOURCE_ROOT; };
 		A1CAD0010000000000000011 /* Benchmarks/AICAD/Harness/Eval/Sources/AssistantEval/Benchmarks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Benchmarks/AICAD/Harness/Eval/Sources/AssistantEval/Benchmarks.swift; sourceTree = SOURCE_ROOT; };
 		A1CAD0010000000000000012 /* Benchmarks/AICAD/Harness/AICADBenchmarkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Benchmarks/AICAD/Harness/AICADBenchmarkTests.swift; sourceTree = SOURCE_ROOT; };
 		A1CAD0020000000000000011 /* SwipeAndSketch/Core/AssistantRequirements.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeAndSketch/Core/AssistantRequirements.swift; sourceTree = SOURCE_ROOT; };
@@ -337,6 +340,7 @@
 		ACCE55140000000000000012 /* SwipeAndSketch/App/AppAccessStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeAndSketch/App/AppAccessStore.swift; sourceTree = "<group>"; };
 		ACCE55140000000000000013 /* SwipeAndSketch/App/PurchaseView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeAndSketch/App/PurchaseView.swift; sourceTree = "<group>"; };
 		ACCE55140000000000000014 /* Tests/AppTests/PurchaseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AppTests/PurchaseTests.swift; sourceTree = "<group>"; };
+		F1A7E5A70000000000000004 /* Tests/AppTests/WhatsNewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AppTests/WhatsNewTests.swift; sourceTree = "<group>"; };
 		7A0C4E5100000000000000B2 /* Tests/AppTests/TouchHighlightTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AppTests/TouchHighlightTests.swift; sourceTree = "<group>"; };
 		7A0C4E5100000000000000B4 /* Tests/AppTests/ProviderAssistantTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AppTests/ProviderAssistantTests.swift; sourceTree = "<group>"; };
 		7A0C4E51000000000000D7A2 /* Tests/AppTests/DesignHarnessProviderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/AppTests/DesignHarnessProviderTests.swift; sourceTree = "<group>"; };
@@ -554,6 +558,7 @@
 				7DF59EC755984EB7AB15699C /* SwipeAndSketch/App/AssistantPanel.swift */,
 				153046CC09E86B1E75FAD1CF /* SwipeAndSketch/App/HelpPanel.swift */,
 				A1B2C3D4E5F6071829300002 /* SwipeAndSketch/App/AboutView.swift */,
+				F1A7E5A70000000000000002 /* SwipeAndSketch/App/WhatsNew.swift */,
 				E1C38B8AF6084522AC849439 /* SwipeAndSketch/App/PrintExport.swift */,
 				7A5503D971F44930A702DBF9 /* SwipeAndSketch/App/ShortcutsIntents.swift */,
 				99CD2616992F0A1BEF867C10 /* SwipeAndSketch/App/HelpTopics.swift */,
@@ -583,6 +588,7 @@
 			children = (
 				A1CAD0010000000000000012 /* Benchmarks/AICAD/Harness/AICADBenchmarkTests.swift */,
 				ACCE55140000000000000014 /* Tests/AppTests/PurchaseTests.swift */,
+				F1A7E5A70000000000000004 /* Tests/AppTests/WhatsNewTests.swift */,
 				7A0C4E5100000000000000B2 /* Tests/AppTests/TouchHighlightTests.swift */,
 				7A0C4E5100000000000000B4 /* Tests/AppTests/ProviderAssistantTests.swift */,
 				7A0C4E51000000000000D7A2 /* Tests/AppTests/DesignHarnessProviderTests.swift */,
@@ -821,6 +827,7 @@
 			files = (
 				A1CAD0010000000000000002 /* Benchmarks/AICAD/Harness/AICADBenchmarkTests.swift in Sources */,
 				ACCE55140000000000000004 /* Tests/AppTests/PurchaseTests.swift in Sources */,
+				F1A7E5A70000000000000003 /* Tests/AppTests/WhatsNewTests.swift in Sources */,
 				7A0C4E5100000000000000B1 /* Tests/AppTests/TouchHighlightTests.swift in Sources */,
 				7A0C4E5100000000000000B3 /* Tests/AppTests/ProviderAssistantTests.swift in Sources */,
 				7A0C4E51000000000000D7A1 /* Tests/AppTests/DesignHarnessProviderTests.swift in Sources */,
@@ -992,6 +999,7 @@
 				1B01BA37F133464BA4723CE3 /* SwipeAndSketch/App/AssistantPanel.swift in Sources */,
 				2E8F369BD03E9D17702022E3 /* SwipeAndSketch/App/HelpPanel.swift in Sources */,
 				A1B2C3D4E5F6071829300001 /* SwipeAndSketch/App/AboutView.swift in Sources */,
+				F1A7E5A70000000000000001 /* SwipeAndSketch/App/WhatsNew.swift in Sources */,
 				E510146FAE9B48949B5AEBC4 /* SwipeAndSketch/App/PrintExport.swift in Sources */,
 				AFE37E9F184E404999175E2D /* SwipeAndSketch/App/ShortcutsIntents.swift in Sources */,
 				60433D785C138D710099DFB8 /* SwipeAndSketch/App/HelpTopics.swift in Sources */,
