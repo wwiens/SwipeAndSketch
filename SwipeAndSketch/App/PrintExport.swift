@@ -197,6 +197,8 @@ struct PrintSheet: View {
     @State private var saveAfterPicking = false
     @AppStorage("export.format") private var formatName = ModelExport.Format.threeMF.rawValue
     private var format: ModelExport.Format { ModelExport.Format(rawValue: formatName) ?? .threeMF }
+    /// The help card for Export, shown over the sheet (the canvas's card would be behind it).
+    @State private var helpTopic: HelpTopic?
 
     var body: some View {
         // The sheet fits its content. A navigation stack has no height of its own, so the quick
@@ -259,6 +261,22 @@ struct PrintSheet: View {
                         .buttonStyle(.glass).controlSize(.large)
                         .accessibilityIdentifier("export.close")
                     Spacer()
+                    Button { helpTopic = .export } label: {
+                        SSIconGlyph(icon: .help, size: 22, color: muted).frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityLabel("Help").accessibilityIdentifier("export.help")
+                    .popover(item: $helpTopic, arrowEdge: .top) { topic in
+                        HelpPanel(session: session, topic: topic, onDrag: { _, _ in },
+                                  onShowTopic: { helpTopic = $0 },
+                                  onAllControls: {
+                                      // The Controls guide is the workspace's sheet: it opens once Export has closed.
+                                      helpTopic = nil
+                                      session.printSheet = nil
+                                      Task { try? await Task.sleep(for: .milliseconds(400)); session.showHelp = true }
+                                  },
+                                  onClose: { helpTopic = nil })
+                            .presentationCompactAdaptation(.popover)
+                    }
                 }
             }
             .padding(.horizontal, -4)

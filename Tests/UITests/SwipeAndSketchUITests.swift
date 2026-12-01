@@ -655,6 +655,26 @@ import XCTest
         XCTAssertFalse(save.waitForExistence(timeout: 2))
     }
 
+    /// Export's help button opens the Export help card over the sheet; closing it leaves Export open.
+    func testExportSheetOpensItsHelpCard() {
+        continueAfterFailure = false
+        let app = app(arguments: ["--ui-testing-solid"])
+        XCTAssertTrue(app.staticTexts["project.title"].waitForExistence(timeout: 20))
+        app.buttons["Project menu"].tap()
+        app.buttons["project.export"].tap()
+        let help = app.buttons["export.help"]
+        XCTAssertTrue(help.waitForExistence(timeout: 5))
+        help.tap()
+        let title = app.staticTexts["help.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.label, "Exporting for Printing")
+        XCTAssertTrue(app.staticTexts["help.summary"].exists)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "Export help"; shot.lifetime = .keepAlways; add(shot)
+        app.buttons["help.close"].tap()
+        XCTAssertFalse(title.waitForExistence(timeout: 2))
+        XCTAssertTrue(app.buttons["print.share"].exists)
+    }
+
     func testEmbeddedTextBarFitsAndPicksTheInlayColor() {
         continueAfterFailure = false
         let app = app(arguments: ["--ui-testing-solid", "--ui-testing-text-embedded"])
@@ -893,7 +913,9 @@ import XCTest
     func testDialogColorTour() {
         continueAfterFailure = true
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing-documents", "--reset-document-tests"]
+        // No animations: the Model Tree row menu below otherwise keeps the app busy, and XCTest
+        // waits 60 s after the press and again after the menu's tap (as the notes test found).
+        app.launchArguments = ["--ui-testing-documents", "--reset-document-tests", "--ui-testing-no-animations"]
         app.launch()
         let style = UITraitCollection.current.userInterfaceStyle == .dark ? "dark" : "light"
         func shot(_ name: String) {
@@ -932,8 +954,11 @@ import XCTest
             sleep(1); shot("11 Model Tree")
             let row = app.buttons["item.Body 01"]
             if row.waitForExistence(timeout: 3) {
-                row.press(forDuration: 1.2); sleep(1); shot("12 Model Tree row menu")
-                if tap("Rename", wait: 2) { sleep(1); shot("13 Rename alert"); close([]) } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.9)).tap() }
+                // Like the notes test: a 1 s press, then the menu's first row (Rename…). iPadOS 27 shows
+                // plain menu actions to XCTest as unlabeled cells, so a "Rename" button is never found.
+                row.press(forDuration: 1); sleep(1); shot("12 Model Tree row menu")
+                let rename = app.collectionViews.firstMatch.cells.element(boundBy: 0)
+                if rename.waitForExistence(timeout: 2) { rename.tap(); sleep(1); shot("13 Rename alert"); close([]) }
             }
             _ = tap("items.toggle")
         }

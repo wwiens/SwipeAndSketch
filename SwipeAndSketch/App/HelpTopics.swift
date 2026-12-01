@@ -28,6 +28,7 @@ enum HelpTopic: String, CaseIterable, Identifiable {
     case purchases
     case workspaceModes
     case svgImport
+    case export
 
     var id: String { rawValue }
 
@@ -35,6 +36,7 @@ enum HelpTopic: String, CaseIterable, Identifiable {
         switch self {
         case .workspaceModes: "Workspace Modes"
         case .svgImport: "Importing SVG Drawings"
+        case .export: "Exporting for Printing"
         case .purchases: "Purchases and Trial"
         case .notes: "Project Notes"
         case .radialToolbar: "Radial Toolbar"
@@ -117,6 +119,7 @@ enum HelpTopic: String, CaseIterable, Identifiable {
         switch self {
         case .workspaceModes: .more
         case .svgImport: .spline
+        case .export: .export
         case .purchases: .brand
         case .notes: .text
         case .radialToolbar: .brand
@@ -187,6 +190,19 @@ enum HelpTopic: String, CaseIterable, Identifiable {
     /// What it is, how to do it, and what is worth knowing, in plain words.
     var overview: HelpOverview {
         switch self {
+        case .export:
+            HelpOverview(
+                summary: "Make the file your slicer prints from: a 3MF ready for the plate, or an STL. The sheet says what goes out and about how much filament it takes.",
+                steps: ["Choose Export… in the project menu. With solids or a group selected, Export above the dock starts with just those.",
+                        "The card names the file, how many solids go in, and about how much filament they take.",
+                        "Tap Export 3MF… to save the file to Files, send it with AirDrop, or open it in a slicer app.",
+                        "Or tap Save to Folder. The first time, pick a folder, such as one your slicer on a Mac opens from iCloud Drive; after that each save goes straight there and replaces the last copy.",
+                        "Tap the card for Options: the parts, the format, a 3MF's plate, the folder, and the estimate. They are kept for next time."],
+                tips: ["Only visible solids go out. Hide a solid in the Model Tree to leave it out of the file.",
+                       "A 3MF keeps each part's Model Tree name and color. Arrange on Plate lays the parts side by side, each resting on the plate; As Modeled keeps them where they are, as a multicolor sign or filled letters need.",
+                       "An STL is one mesh of all the parts in millimeters, as modeled, for any slicer or mesh tool.",
+                       "The estimate assumes the filament and slicer settings in Settings. Parts List shows each part's size, weight, and cost, and shares a CSV for a spreadsheet.",
+                       "The slicer's own figures are exact; the estimate is a guide for planning and buying filament."])
         case .svgImport:
             HelpOverview(
                 summary: "Bring a logo, icon, sign, or cut file from an SVG drawing into the project as sketches you can edit and extrude, or straight in as colored solids for a multicolor print.",
