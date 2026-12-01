@@ -38,16 +38,16 @@ import Foundation
     // MARK: OpenAI
 
     /// OpenAI and Gemini stay hidden until `AIProvider.offersOpenAIAndGemini` is turned on
-    /// (November 13, 2026); a stored choice of either falls back to Claude.
+    /// (November 13, 2026); a stored choice of either falls back to Automatic.
     func testOpenAIAndGeminiAreHiddenUntilOffered() throws {
         try XCTSkipIf(AIProvider.offersOpenAIAndGemini, "OpenAI and Gemini are offered.")
         XCTAssertEqual(AIProvider.offered, [.claude])
         XCTAssertEqual(AIProvider.offeredNames, "Claude")
-        XCTAssertEqual(AssistantModelChoice.offered, [.claude])
-        XCTAssertEqual(AssistantModelChoice.stored("openai"), .claude)
-        XCTAssertEqual(AssistantModelChoice.stored("gemini"), .claude)
+        XCTAssertEqual(AssistantModelChoice.offered, [.automatic, .cloud, .onDevice, .claude])
+        XCTAssertEqual(AssistantModelChoice.stored("openai"), .automatic)
+        XCTAssertEqual(AssistantModelChoice.stored("gemini"), .automatic)
         XCTAssertEqual(AssistantModelChoice.stored("claude"), .claude)
-        XCTAssertEqual(AssistantModelChoice.stored(nil), .claude)
+        XCTAssertEqual(AssistantModelChoice.stored(nil), .automatic)
     }
 
     /// OpenAI and Gemini are offered beside Claude again (November 17, 2026).
@@ -55,16 +55,9 @@ import Foundation
         try XCTSkipUnless(AIProvider.offersOpenAIAndGemini, "OpenAI and Gemini are hidden.")
         XCTAssertEqual(AIProvider.offered, [.claude, .openAI, .gemini])
         XCTAssertEqual(AIProvider.offeredNames, "Claude, OpenAI, or Gemini")
-        XCTAssertEqual(AssistantModelChoice.offered, [.claude, .openAI, .gemini])
+        XCTAssertEqual(AssistantModelChoice.offered, [.automatic, .cloud, .onDevice, .claude, .openAI, .gemini])
         XCTAssertEqual(AssistantModelChoice.stored("openai"), .openAI)
         XCTAssertEqual(AssistantModelChoice.stored("gemini"), .gemini)
-    }
-
-    /// Apple's models were removed (November 19, 2026): a stored Automatic, Private Cloud Compute,
-    /// or on-device choice becomes Claude, the default.
-    func testRemovedAppleChoicesBecomeClaude() {
-        for removed in ["automatic", "cloud", "onDevice"] { XCTAssertEqual(AssistantModelChoice.stored(removed), .claude, removed) }
-        XCTAssertEqual(AssistantModelChoice.stored(nil), .claude)
     }
 
     func testOpenAIRunsToolsStatelesslyAndReturnsReasoning() async throws {
@@ -293,8 +286,9 @@ import Foundation
     // MARK: Engine, model lists, and settings
 
     func testProvidersNeedTheirOwnKeyAndNeverFallBack() async throws {
-        XCTAssertEqual(AssistantModelChoice.openAI.backend, .openAI)
-        XCTAssertEqual(AssistantModelChoice.gemini.backend, .gemini)
+        XCTAssertEqual(AssistantEngine.backends(for: .openAI), [.openAI])
+        XCTAssertEqual(AssistantEngine.backends(for: .gemini), [.gemini])
+        XCTAssertFalse(AssistantEngine.backends(for: .automatic).contains(.gemini))
         var calls = 0
         let engine = AssistantEngine(openAI: OpenAIAssistant { _ in calls += 1; return try self.http(.null) }, providerKey: { _ in nil })
         do { _ = try await run(engine, choice: .openAI); XCTFail("Missing key must fail") }

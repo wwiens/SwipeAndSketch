@@ -38,8 +38,6 @@ struct WhatsNewRelease: Identifiable, Equatable {
 enum WhatsNew {
     static let releases: [WhatsNewRelease] = [
         WhatsNewRelease(version: "1.3", notes: [
-            WhatsNewNote(id: "1.3.assistant-keys", kind: .changed, icon: .assistant, title: "The assistant uses your own API key",
-                         detail: "Apple's models are no longer offered. Add a key for \(AIProvider.offeredNames) in Settings ▸ AI Providers to keep using the assistant; usage is billed to your account with that company."),
             WhatsNewNote(id: "1.3.export-sheet", kind: .changed, icon: .export, title: "A quicker Export",
                          detail: "Export… opens a short sheet with Export 3MF/STL… and Save to Folder, which replaces Send to Slicer. Parts, plate layout, and the filament estimate are under Options."),
             WhatsNewNote(id: "1.3.text-sketch", kind: .changed, icon: .text, title: "Text is a sketch",
@@ -48,6 +46,8 @@ enum WhatsNew {
                          detail: "Each new fillet or chamfer starts at 0 instead of repeating the last size; drag or type the size you want."),
             WhatsNewNote(id: "1.3.radial-arcs", kind: .changed, icon: .more, title: "Tool groups open beside the group",
                          detail: "In the radial toolbar a group's tools fan out next to it and the wheel stays put; choosing a tool folds the wheel back."),
+            WhatsNewNote(id: "1.3.model-guide", kind: .new, icon: .assistant, title: "Which model should I use?",
+                         detail: "The assistant's model menu explains when Apple's free models are enough and when to use \(AIProvider.offeredNames) with your own API key."),
             WhatsNewNote(id: "1.3.holes", kind: .new, icon: .hole, title: "Nut traps, magnet pockets, and more sizes",
                          detail: "Hole adds Nut Trap and Magnet types, M6 and M8, and inch sizes. A selected flat face offers Hole, Peg & Socket, and Text directly."),
             WhatsNewNote(id: "1.3.embedded-text", kind: .new, icon: .text, title: "Embedded text and any font",
